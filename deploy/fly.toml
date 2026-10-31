@@ -1,0 +1,33 @@
+# Fly.io: fly launch --copy-config --config deploy/fly.toml --no-deploy
+#         fly volumes create bp_data --size 3 --region sjc
+#         fly secrets set BP_ADMIN_TOKEN=$(openssl rand -hex 24)
+#         fly deploy --config deploy/fly.toml
+app = "breakpoint-stress-lab"
+primary_region = "sjc"
+
+[build]
+  dockerfile = "../Dockerfile"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 1
+
+  [[http_service.checks]]
+    grace_period = "20s"
+    interval = "30s"
+    method = "GET"
+    path = "/healthz"
+    timeout = "5s"
+
+[mounts]
+  source = "bp_data"
+  destination = "/data"
+
+# Simulation is CPU-bound and parallel: more cores = faster stress tests.
+# performance-4x runs a quick AR4 search in well under a minute.
+[[vm]]
+  size = "performance-4x"
+  memory = "8gb"

@@ -1,0 +1,17 @@
+# Render blueprint: New > Blueprint > pick this repo. Disk and Pro plan are paid.
+services:
+  - type: web
+    name: breakpoint-stress-lab
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: pro            # 2 CPU / 4 GB; "pro plus" (4 CPU) halves search times
+    healthCheckPath: /healthz
+    disk:
+      name: stress-lab-data
+      mountPath: /data
+      sizeGB: 5
+    envVars:
+      - key: BP_ADMIN_TOKEN
+        generateValue: true
+      - key: BP_LEADS_WEBHOOK
+        sync: false

@@ -126,3 +126,32 @@ and upload it in the app, or pass the path to any `breakpoint arm` command.
 * Plausibility is the engine's transparent band heuristic, not a measured probability.
 * `ros2_pid` (the AR4's velocity-only interface with the yaml gains) oscillates in
   simulation at 60 Hz. That is a modelling result to check on hardware, not a claim.
+
+## Hosting it as a product
+
+`breakpoint arm serve --hosted` is the public version. `/` is the landing page with the
+robot gallery and the "test your robot" form. `/lab?program=<id>` is the lab.
+
+* **Every visitor gets a private workspace** (random httpOnly cookie,
+  `<workspace>/tenants/<id>`), so prospects from different companies never see each
+  other's programs, logs or results.
+* **The built-in showcase** (`breakpoint_mjx/arm/showcase/`, the studies from `demo-pack`)
+  is shown to everyone read-only, so every robot opens with results already on screen.
+  Regenerate it with `breakpoint arm demo-pack --out demo_pack` and copy
+  `demo_pack/.workspace/{studies,world_models}` over it.
+* **Limits:** Quick and Standard budgets only, one running test per visitor, uploads
+  capped, envelopes ≤ 9×9, repeatability ≤ 20 cycles.
+* **Leads** from the form go to `<workspace>/leads.jsonl`. Set `BP_LEADS_WEBHOOK` (for
+  example a Slack incoming webhook) to get a message per lead, and `BP_ADMIN_TOKEN` to read
+  them at `GET /admin/leads` with `Authorization: Bearer <token>`.
+
+The `Dockerfile` installs only the `arm` extra (no jax) and runs the hosted server under
+waitress on port 8080 with its data on `/data`. Simulation is CPU-bound and runs in
+parallel, so cores matter: a quick AR4 search takes about 40 s on 8 cores, and roughly
+4× that on 2.
+
+| Host | Steps |
+|---|---|
+| Fly.io | `fly launch --copy-config --config deploy/fly.toml --no-deploy`, `fly volumes create bp_data --size 3`, `fly secrets set BP_ADMIN_TOKEN=...`, `fly deploy --config deploy/fly.toml`, then `fly certs add lab.yourdomain.com` |
+| Render | New → Blueprint → this repo (`render.yaml`), then add the custom domain in the dashboard |
+| Any VPS with Docker | `docker build -t stress-lab . && docker run -d -p 80:8080 -v /srv/lab:/data -e BP_ADMIN_TOKEN=... stress-lab` behind a TLS proxy (Caddy) |

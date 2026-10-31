@@ -200,3 +200,66 @@ def test_fit_recovers_an_unmodelled_latency():
     before, after = wm.report["before"]["joint_rms_deg"], wm.report["after"]["joint_rms_deg"]
     assert after < 0.5 * before
     json.loads(wm.to_json())
+
+
+# ---------------------------------------------------------------- hosted web app
+@pytest.fixture()
+def hosted(tmp_path, monkeypatch):
+    pytest.importorskip("flask")
+    from breakpoint_mjx.arm.server import create_app
+    monkeypatch.setenv("BP_ADMIN_TOKEN", "t0ken")
+    app = create_app(tmp_path, workers=0, hosted=True)
+    return app, tmp_path
+
+
+def _visitor(app):
+    c = app.test_client()
+    assert c.get("/api/state").status_code == 200       # sets the session cookie
+    return c
+
+
+def test_hosted_visitors_are_isolated(hosted):
+    app, _ = hosted
+    a, b = _visitor(app), _visitor(app)
+    text = (load_program("ur5e_pick_and_place").source and
+            open(load_program("ur5e_pick_and_place").source).read())
+    r = a.post("/api/program", json={"yaml": text.replace("UR5e pick and place", "Acme secret")})
+    assert r.status_code == 200
+    names = lambda c: [p["name"] for p in c.get("/api/state").get_json()["programs"]]
+    assert "Acme secret" in names(a) and "Acme secret" not in names(b)
+
+
+def test_hosted_limits_budget_and_hides_other_visitors_jobs(hosted):
+    app, _ = hosted
+    a, b = _visitor(app), _visitor(app)
+    st = a.get("/api/state").get_json()
+    assert set(st["budgets"]) == {"quick", "standard"} and st["workspace"] is None
+    r = a.post("/api/jobs", json={"kind": "search", "program": "ar4_pick_and_place", "budget": "deep"})
+    assert r.status_code == 400
+    jid = a.post("/api/jobs", json={"kind": "envelope", "program": "ar4_pick_and_place",
+                                    "n": 1, "use_wm": False}).get_json()["id"]
+    assert b.get(f"/api/jobs/{jid}").status_code == 404
+    assert a.get(f"/api/jobs/{jid}").status_code == 200
+
+
+def test_hosted_showcase_is_shared_and_pages_do_not_create_workspaces(hosted):
+    app, root = hosted
+    c = app.test_client()
+    assert c.get("/").status_code == 200 and c.get("/healthz").status_code == 200
+    assert not (root / "tenants").exists()
+    rows = c.get("/api/showcase").get_json()
+    assert {r["program"] for r in rows} >= {"ar4_pick_and_place", "ur5e_pick_and_place"}
+    sid = rows[0]["search"]
+    assert c.get(f"/api/study/{sid}").status_code == 200
+
+
+def test_leads_are_validated_stored_and_admin_is_token_gated(hosted):
+    app, root = hosted
+    c = _visitor(app)
+    assert c.post("/api/leads", json={"name": "A", "company": "B", "email": "nope"}).status_code == 400
+    ok = c.post("/api/leads", json={"name": "Ada", "company": "Acme", "email": "ada@acme.io",
+                                    "robot": "UR5e", "can_share_log": True})
+    assert ok.status_code == 200
+    assert c.get("/admin/leads").status_code == 404
+    rows = c.get("/admin/leads", headers={"Authorization": "Bearer t0ken"}).get_json()
+    assert rows[0]["company"] == "Acme" and rows[0]["can_share_log"] is True

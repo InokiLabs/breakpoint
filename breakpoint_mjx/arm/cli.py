@@ -14,7 +14,10 @@ def _wm(path):
 
 def cmd_serve(a):
     from breakpoint_mjx.arm.server import serve
-    serve(a.workspace, a.host, a.port, a.workers, open_browser=not a.no_browser)
+    import os
+    port = int(os.environ.get("PORT", a.port))
+    serve(a.workspace, a.host, port, a.workers, open_browser=not a.no_browser,
+          hosted=a.hosted, showcase=a.showcase)
     return 0
 
 
@@ -133,6 +136,10 @@ def add_parser(sub):
     sv.add_argument("--port", type=int, default=8740)
     sv.add_argument("--workers", type=int, default=None, help="simulation processes")
     sv.add_argument("--no-browser", action="store_true")
+    sv.add_argument("--hosted", action="store_true",
+                    help="public deployment: per-visitor workspaces, capped budgets, lead form")
+    sv.add_argument("--showcase", default=None,
+                    help="read-only studies shown to everyone (default: the built-in ones)")
     sv.set_defaults(func=cmd_serve)
 
     ck = s.add_parser("check", help="run a program once and print the verdict")
@@ -184,3 +191,18 @@ def add_parser(sub):
     fm = s.add_parser("fetch-meshes", help="re-download and decimate the AR4 meshes")
     fm.add_argument("--out", default=str(Path(__file__).parent / "web" / "meshes" / "ar4"))
     fm.set_defaults(func=cmd_meshes)
+
+
+def main(argv=None):
+    """``python -m breakpoint_mjx.arm.cli serve ...``: the arm commands without the policy
+    engine's imports (what the container runs; needs only the ``arm`` extra)."""
+    import argparse
+    p = argparse.ArgumentParser(prog="breakpoint-arm")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    add_parser(sub)
+    a = p.parse_args(["arm", *(argv if argv is not None else __import__("sys").argv[1:])])
+    return a.func(a)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

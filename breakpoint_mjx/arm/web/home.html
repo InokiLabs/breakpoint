@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BreakPoint Stress Lab · Inoki Labs</title>
+<meta name="description" content="Find the conditions where your robot stops doing its job, in simulation, before your customers do.">
+<style>
+:root { --bg:#0d0f12; --panel:#14171b; --panel-2:#1a1e23; --line:#262b32; --line-2:#323842;
+  --text:#e7e9ec; --muted:#8d949e; --accent:#3d82ff; --fail:#ff5f56; --pass:#2fbf9b;
+  --warn:#f5a524; color-scheme: dark; }
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--text);
+  font: 15px/1.55 -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+  -webkit-font-smoothing: antialiased; }
+a { color: inherit; }
+.wrap { max-width: 1120px; margin: 0 auto; padding: 0 20px; }
+nav { display: flex; align-items: center; justify-content: space-between; height: 64px;
+  border-bottom: 1px solid var(--line); }
+.brand { display: flex; align-items: center; gap: 10px; font-weight: 650; text-decoration: none; }
+.mark { width: 16px; height: 16px; border-radius: 4px;
+  background: linear-gradient(135deg, var(--accent) 0 50%, var(--fail) 50% 100%); }
+.brand small { color: var(--muted); font-weight: 450; }
+.navlinks { display: flex; gap: 22px; align-items: center; font-size: 14px; }
+.navlinks a { color: var(--muted); text-decoration: none; }
+.navlinks a:hover { color: var(--text); }
+.btn { display: inline-flex; align-items: center; gap: 8px; border-radius: 8px; padding: 10px 16px;
+  font-weight: 600; text-decoration: none; border: 1px solid var(--line-2); background: var(--panel-2);
+  cursor: pointer; color: var(--text); font-size: 14px; }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.btn:hover { filter: brightness(1.08); }
+header.hero { padding: 84px 0 56px; }
+.eyebrow { color: var(--warn); font-size: 12px; font-weight: 700; letter-spacing: .12em;
+  text-transform: uppercase; }
+h1 { font-size: clamp(34px, 5vw, 54px); line-height: 1.07; letter-spacing: -.02em;
+  margin: 14px 0 18px; max-width: 820px; }
+.lede { color: var(--muted); font-size: 18px; max-width: 700px; margin: 0 0 28px; }
+.cta { display: flex; gap: 12px; flex-wrap: wrap; }
+section { padding: 56px 0; border-top: 1px solid var(--line); }
+h2 { font-size: 26px; letter-spacing: -.01em; margin: 0 0 8px; }
+.sub { color: var(--muted); margin: 0 0 28px; max-width: 720px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 16px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 20px;
+  display: flex; flex-direction: column; }
+.card .tag { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .1em; }
+.card h3 { margin: 6px 0 4px; font-size: 19px; }
+.card .prog { color: var(--muted); font-size: 13px; margin-bottom: 14px; }
+.find { border-left: 2px solid var(--fail); padding: 4px 0 4px 12px; margin: 0 0 12px; font-size: 14px; }
+.find b { display: block; }
+.find span { color: var(--muted); font-size: 13px; }
+.stats { display: flex; gap: 18px; color: var(--muted); font-size: 13px; margin: 0 0 18px; }
+.stats b { color: var(--text); font-family: ui-monospace, "SF Mono", Menlo, monospace; }
+.card .btn { margin-top: auto; align-self: flex-start; }
+.card.soon { opacity: .8; }
+.steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; }
+.step { padding: 18px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
+.step .n { font: 600 13px ui-monospace, Menlo, monospace; color: var(--accent); }
+.step h3 { margin: 6px 0; font-size: 16px; }
+.step p { margin: 0; color: var(--muted); font-size: 14px; }
+form { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; max-width: 760px; }
+label { display: grid; gap: 5px; font-size: 13px; color: var(--muted); }
+label.full { grid-column: 1 / -1; }
+input, select, textarea { font: inherit; color: var(--text); background: var(--panel-2);
+  border: 1px solid var(--line-2); border-radius: 8px; padding: 10px 12px; }
+input:focus, select:focus, textarea:focus, .btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+textarea { min-height: 96px; resize: vertical; }
+.check { display: flex; gap: 8px; align-items: center; grid-column: 1 / -1; }
+.check input { width: 16px; height: 16px; }
+.formnote { grid-column: 1 / -1; font-size: 13px; color: var(--muted); }
+.thanks { color: var(--pass); font-weight: 600; }
+.err { color: var(--fail); }
+footer { border-top: 1px solid var(--line); padding: 28px 0 48px; color: var(--muted); font-size: 13px; }
+@media (max-width: 640px) {
+  form { grid-template-columns: 1fr; }
+  .navlinks a:not(.btn) { display: none; }
+  header.hero { padding: 48px 0 32px; }
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <nav>
+    <a class="brand" href="/"><span class="mark" aria-hidden="true"></span>BreakPoint <small>by Inoki Labs</small></a>
+    <div class="navlinks">
+      <a href="#robots">Robots</a><a href="#how">How it works</a>
+      <a class="btn primary" href="#contact">Test your robot</a>
+    </div>
+  </nav>
+
+  <header class="hero">
+    <div class="eyebrow">Stress Lab</div>
+    <h1>Find where your robot stops doing its job, before your customers do.</h1>
+    <p class="lede">We simulate your arm running your program, then search thousands of real-world
+      conditions (heavier payloads, offset tools, faster moves, worn gearboxes, a fixture a few
+      centimetres off) for the ones that break it. Every failure comes with the smallest change
+      that causes it, and a simulator calibrated to your robot's own logs.</p>
+    <div class="cta">
+      <a class="btn primary" href="#robots">Open a live demo</a>
+      <a class="btn" href="#contact">Run it on your robot</a>
+    </div>
+  </header>
+
+  <section id="robots">
+    <h2>Live demos</h2>
+    <p class="sub">Each demo is a real robot model, built from the maker's published description,
+      running a pick-and-place program. The results shown were computed ahead of time; you can
+      rerun every test, change the conditions and replay any failure in 3D.</p>
+    <div class="grid" id="cards"><div class="card">Loading…</div></div>
+  </section>
+
+  <section id="how">
+    <h2>How it works</h2>
+    <p class="sub">Conventional motion control, not AI policies: taught points, joint and linear
+      moves, inverse kinematics and the robot's real controller, simulated down to the motors.</p>
+    <div class="steps">
+      <div class="step"><div class="n">01</div><h3>Your robot, your program</h3>
+        <p>Kinematics and inertia from your URDF; stepper or servo drive train with backlash,
+          compliance and torque limits; your controller's update rate and stop rules.</p></div>
+      <div class="step"><div class="n">02</div><h3>Search, don't sample</h3>
+        <p>Payload and centre of gravity, acceleration profiles, motor torque, friction, fixture
+          position: searched for failures, grouped by cause, ranked by how realistic they are.</p></div>
+      <div class="step"><div class="n">03</div><h3>The minimal cause</h3>
+        <p>Every failure is reduced to the few conditions it actually needs, with a threshold
+          on each: "fails above 1.1 kg with the part 66 mm further out".</p></div>
+      <div class="step"><div class="n">04</div><h3>Calibrated to reality</h3>
+        <p>A short log from your robot (commanded vs encoder positions) fits the simulator to
+          it, and tells you which parameters the log could and could not pin down.</p></div>
+    </div>
+  </section>
+
+  <section id="contact">
+    <h2>Run it on your robot</h2>
+    <p class="sub">Tell us about your arm and the job it does. We build your robot and program
+      into the lab and send you the results. If you can record a five-minute log from it, we
+      calibrate the simulator to your robot.</p>
+    <form id="lead">
+      <label>Name<input name="name" required autocomplete="name"></label>
+      <label>Company<input name="company" required autocomplete="organization"></label>
+      <label>Work email<input name="email" type="email" required autocomplete="email"></label>
+      <label>Role<input name="role" autocomplete="organization-title"></label>
+      <label class="full">Robot
+        <select name="robot">
+          <option>Annin Robotics AR4</option><option>Universal Robots (UR3e/UR5e/UR10e/UR16e)</option>
+          <option>UFACTORY xArm</option><option>Unitree Go1 / Go2</option><option>Unitree G1 / H1</option>
+          <option>Boston Dynamics Spot</option><option>Other</option>
+        </select></label>
+      <label class="full">What should we test?<textarea name="message" placeholder="Payloads, cycle times, the failure you worry about…"></textarea></label>
+      <label class="check"><input type="checkbox" name="can_share_log"> I can share a log recorded on the robot (rosbag or CSV)</label>
+      <div class="formnote">We use this only to reply to you about Stress Lab.</div>
+      <div><button class="btn primary" type="submit">Send</button> <span id="lead-msg" role="status"></span></div>
+    </form>
+  </section>
+
+  <footer>
+    BreakPoint is simulation only: results come from models of each robot built from the makers'
+    published descriptions. Drive-train values the makers do not publish are typical values until
+    calibrated against a real log, and a search that finds no failure is not a proof that none
+    exists. Robot names belong to their makers; Inoki Labs is not affiliated with them.
+  </footer>
+</div>
+<script>
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const UNIT = { payload_kg: ["payload", "kg"], cog_x_mm: ["CoG x", "mm"], cog_y_mm: ["CoG y", "mm"],
+  cog_z_mm: ["CoG z", "mm"], accel_scale: ["acceleration", "×"], decel_scale: ["deceleration", "×"],
+  speed_scale: ["speed", "×"], torque_scale: ["motor torque", "×"], supply_scale: ["supply voltage", "×"],
+  friction_scale: ["friction", "×"], backlash_scale: ["backlash", "×"], stiffness_scale: ["gearbox stiffness", "×"],
+  shift_x_mm: ["fixture shift x", "mm"], shift_y_mm: ["fixture shift y", "mm"], shift_z_mm: ["fixture shift z", "mm"],
+  reach_scale: ["reach", "×"], ff_scale: ["payload as configured", "×"], gain_scale: ["servo gain", "×"] };
+function cause(th) {
+  if (!th || !th.length) return "";
+  return th.map((t) => { const [n, u] = UNIT[t.name] || [t.name, ""]; const v = Math.abs(t.threshold) >= 10 ? t.threshold.toFixed(0) : t.threshold.toFixed(2);
+    return `${n} ${t.direction === "above" ? "≥" : "≤"} ${u === "×" ? "×" + v : v + " " + u}`; }).join(", ");
+}
+const POLICY = [
+  { name: "Unitree Go1", tag: "Policy testing · quadruped", text: "Crash-testing reinforcement-learning locomotion policies: the friction, mass, latency and push conditions where a trained policy falls." },
+  { name: "Unitree G1", tag: "Policy testing · humanoid", text: "The same engine for humanoid policies, with a CI gate that fails a build when a new checkpoint falls more." },
+  { name: "Boston Dynamics Spot", tag: "Policy testing · quadruped", text: "Policy stress tests and ratings for inspection and navigation developers." },
+];
+fetch("/api/showcase").then((r) => r.json()).then((rows) => {
+  const order = ["ar4_pick_and_place", "ur5e_pick_and_place", "xarm6_pick_and_place"];
+  rows.sort((a, b) => order.indexOf(a.program) - order.indexOf(b.program));
+  const arms = rows.map((r) => { const h = r.headline || {}; const c = cause(h.cause);
+    return `<div class="card"><div class="tag">Stress Lab · arm</div><h3>${esc(r.robot_name)}</h3>
+      <div class="prog">${esc(r.name)}</div>
+      ${h.top ? `<div class="find"><b>${esc(h.top)}</b>${c ? `<span>needs ${esc(c)}</span>` : ""}</div>` : ""}
+      <div class="stats"><span><b>${h.worlds ?? "–"}</b> conditions</span><span><b>${h.families ?? "–"}</b> failure families</span></div>
+      <a class="btn primary" href="/lab?program=${encodeURIComponent(r.program)}">Open the lab →</a></div>`; });
+  const pol = POLICY.map((p) => `<div class="card soon"><div class="tag">${esc(p.tag)}</div><h3>${esc(p.name)}</h3>
+      <div class="prog">${esc(p.text)}</div><a class="btn" href="#contact">Ask for a demo</a></div>`);
+  document.getElementById("cards").innerHTML = arms.join("") + pol.join("");
+}).catch(() => { document.getElementById("cards").innerHTML = `<div class="card">Could not load the demos.</div>`; });
+
+const form = document.getElementById("lead"), msg = document.getElementById("lead-msg");
+const want = new URLSearchParams(location.search).get("robot");
+if (want) for (const o of form.robot.options) if (o.text.toLowerCase().includes(want.toLowerCase())) o.selected = true;
+form.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const data = Object.fromEntries(new FormData(form));
+  data.can_share_log = form.can_share_log.checked;
+  data.page = location.pathname + location.search;
+  msg.textContent = "Sending…"; msg.className = "";
+  try {
+    const r = await fetch("/api/leads", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || r.statusText);
+    form.reset(); msg.textContent = "Thanks, we'll be in touch."; msg.className = "thanks";
+  } catch (err) { msg.textContent = err.message; msg.className = "err"; }
+});
+</script>
+</body>
+</html>

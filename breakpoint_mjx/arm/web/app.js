@@ -47,14 +47,17 @@ async function runJob(body, progEl, onDone) {
   progEl.hidden = false;
   bar.style.width = "2%";
   label.textContent = "Queued…";
-  const { id } = await api("/api/jobs", body);
+  let id;
+  try { ({ id } = await api("/api/jobs", body)); }
+  catch (e) { label.textContent = e.message; bar.style.width = "100%"; throw e; }
   for (;;) {
     await new Promise((r) => setTimeout(r, 700));
     const j = await api(`/api/jobs/${id}`);
     const frac = j.total ? Math.min(1, j.done / j.total) : 0;
     bar.style.width = `${Math.max(2, frac * 100)}%`;
     const el = j.started ? ((Date.now() / 1000) - j.started).toFixed(0) : 0;
-    label.textContent = j.status === "running" ? `${j.note} · ${j.done}/${j.total} · ${el}s` : j.status;
+    label.textContent = j.status === "running" ? `${j.note} · ${j.done}/${j.total} · ${el}s`
+      : j.status === "queued" ? (j.ahead ? `In queue: ${j.ahead} test${j.ahead > 1 ? "s" : ""} ahead of yours` : "Starting…") : j.status;
     if (j.status === "done") {
       progEl.hidden = true;
       const st = await api(`/api/study/${j.result_id}`);
@@ -428,7 +431,29 @@ async function selectProgram(id) {
   }
   loadMeshes(p.mesh_dir);
   S.selFamily = null;
+  if (!STATIC) {
+    history.replaceState(null, "", `/lab?program=${encodeURIComponent(id)}`);
+    $("#cta-lead").href = `/?robot=${encodeURIComponent(p.robot.maker)}#contact`;
+    await loadExamples(id);
+  }
   await loadReplay(null, "Nominal run", `${pr.name}: the program at nominal conditions, ${S.useWm && S.state.active_world_model ? "calibrated" : "raw"} simulator`);
+}
+
+// ------------------------------------------------------------------------ examples
+async function loadExamples(pid) {
+  // the pre-computed showcase studies for a built-in program, shown until the visitor runs
+  // their own; every one of them can be rerun live
+  for (const sel of ["#search-summary", "#families", "#envelope", "#repeat"]) $(sel).innerHTML = "";
+  S.search = null;
+  const ex = (S.state.showcase || {})[pid];
+  if (!ex) return;
+  const note = `<div class="example">Example results, computed ahead of time on this robot. Rerun any test to compute it live.</div>`;
+  const get = (k) => (ex[k] ? api(`/api/study/${ex[k]}`) : Promise.resolve(null));
+  const [search, env, rep, cal] = await Promise.all([get("search"), get("envelope"), get("endurance"), get("calibration")]);
+  if (search) { renderSearch(search); $("#search-summary").insertAdjacentHTML("afterbegin", note); }
+  if (env) { renderEnvelope(env); $("#envelope").insertAdjacentHTML("afterbegin", note); }
+  if (rep) { renderRepeat(rep); $("#repeat").insertAdjacentHTML("afterbegin", note); }
+  if (cal && !S.state.active_world_model) { renderCalibration(cal.result.report, cal.result.world_model); $("#calibration").insertAdjacentHTML("afterbegin", note); }
 }
 
 // ------------------------------------------------------------------------ stress
@@ -681,6 +706,8 @@ async function boot(pick) {
   if (STATIC) {
     S.state = STATIC.state;
     $("#static-badge").hidden = false;
+    $$(".hosted-only").forEach((x) => (x.hidden = true));
+    $(".home-link").removeAttribute("href");
     if (STATIC.title) $(".brand .product").textContent = STATIC.title;
     $$("#run-search, #run-envelope, #run-repeat, #run-fit, #upload-program-btn, #synth-log, #budget, label:has(#upload-log), label:has(#fit-payload), .form").forEach((x) => (x.style.display = "none"));
     $("#program-select").innerHTML = `<option>${esc(STATIC.preview.program.name)}</option>`;
@@ -704,7 +731,11 @@ async function boot(pick) {
   const groups = {};
   for (const p of S.state.programs) (groups[p.robot_name || "Other"] ||= []).push(p);
   $("#program-select").innerHTML = Object.entries(groups).map(([g, ps]) => `<optgroup label="${esc(g)}">${ps.map((p) => `<option value="${esc(p.id)}">${esc(p.name)}${p.builtin ? "" : " (uploaded)"}</option>`).join("")}</optgroup>`).join("");
-  const id = pick || S.state.programs[0].id;
+  const want = new URLSearchParams(location.search).get("program");
+  const id = pick || (S.state.programs.some((p) => p.id === want) ? want : S.state.programs[0].id);
+  $$(".hosted-only").forEach((x) => (x.hidden = !S.state.hosted));
+  if (S.state.hosted) $("#workers").textContent = "";
+  $$("#budget button").forEach((b) => (b.hidden = !(b.dataset.b in S.state.budgets)));
   $("#program-select").value = id;
 
   renderLogs();

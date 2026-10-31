@@ -94,14 +94,21 @@ class Runner:
 
     def taught(self, prog, world_model=None):
         """Taught-point offsets of the nominal run, computed once per program/world model."""
-        key = (id(prog), id(world_model))
+        import json as _json
+        key = (_json.dumps(prog.to_dict(), sort_keys=True, default=str), id(world_model))
         if key not in self._taught:
+            if len(self._taught) > 64:
+                self._taught.clear()
             self._taught[key] = taught_offsets(prog, world_model=world_model)
         return self._taught[key]
 
     def __enter__(self):
         if self.workers > 0:
-            self._pool = ProcessPoolExecutor(self.workers, initializer=_worker_init)
+            # spawn, not fork: the hosted server runs threads, and forking a threaded
+            # process can deadlock (fork is the Linux default)
+            import multiprocessing as mp
+            self._pool = ProcessPoolExecutor(self.workers, initializer=_worker_init,
+                                             mp_context=mp.get_context("spawn"))
         else:
             _worker_init()
         return self

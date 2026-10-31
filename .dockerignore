@@ -1,0 +1,14 @@
+.git
+**/__pycache__
+*.egg-info
+demo_pack
+benchmark
+media
+colab
+docs
+tests
+examples
+*.pptx
+*.pdf
+*.jpeg
+.DS_Store
