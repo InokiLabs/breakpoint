@@ -13,8 +13,9 @@
 # with <0.9), and it satisfies every other package's own floor on flax here
 # (evosax wants >=0.10.0, qdax wants >=0.8.5).
 flax==0.12.6
-mujoco-mjx>=3.2.0
-playground>=0.0.4
+mujoco>=3.2.0,<4
+mujoco-mjx>=3.2.0,<4
+playground>=0.0.4,<1
 brax>=0.10.5
 evosax>=0.1.6
 qdax>=0.4.0
