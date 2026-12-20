@@ -1,0 +1,50 @@
+name: install
+
+# A new user's first steps on a clean machine: install the simulator extras, check the
+# machine, check the bundled policy walks, run the demo. Weekly as well as on dependency
+# changes, because a new release of a dependency can break the install without a commit here.
+
+on:
+  schedule:
+    - cron: "0 12 * * 1"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - pyproject.toml
+      - requirements.txt
+      - .github/workflows/install.yml
+
+permissions:
+  contents: read
+
+jobs:
+  first-run:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python-version: ["3.11", "3.12"]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      JAX_PLATFORMS: cpu
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install
+        run: python -m pip install ".[sim,onnx]"
+      # Run from an empty folder, so the installed package is what gets tested.
+      - name: First run
+        run: |
+          mkdir "$RUNNER_TEMP/first-run" && cd "$RUNNER_TEMP/first-run"
+          breakpoint doctor
+          breakpoint demo --view --no-open
+          cp "$(python -c 'from breakpoint_mjx.cli import demo_asset; print(demo_asset())')" policy.pkl
+          breakpoint check-policy --robot go1 --policy ./policy.pkl
+          breakpoint demo --low-mem
+          test -s breakpoint-demo/go1/report.html
