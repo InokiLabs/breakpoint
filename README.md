@@ -135,7 +135,8 @@ many cells there are; cells that got worse without enough evidence are re-run al
 fresh seeds (`--escalate-to`, 32 by default for `standard`). With 8 seeds and 15 cells the
 original "newly failing cell" rule raised a false alarm on about half of all builds where
 nothing changed; it is still available as `--decision rule`. `--pooled-test t` catches
-somewhat more small regressions on the same seeds. Measured false-alarm and detection
+somewhat more small regressions on the same seeds. `--early-stop` ends the re-run once the
+answer is clear, which about halves it when nothing got worse. Measured false-alarm and detection
 rates: `docs/ci-gate.md`. For more sensitivity, `breakpoint gate-boundary
 --baseline checkpoints/prod.pkl --out boundary.yaml` builds a battery of conditions where
 your baseline falls on some seeds but not all of them; pass it to the gate with `--battery

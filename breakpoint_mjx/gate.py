@@ -26,6 +26,9 @@ and stage 2 sees only new seeds, so the false-alarm bound still holds
 somewhat more regressions on the same seeds, but false alarms can exceed ``--alpha`` when
 the checkpoints disagree far more in some cells than others (docs/ci-gate.md).
 
+``--early-stop`` checks the escalation at 8 and 16 of its 32 seeds and stops when the answer
+is clear; unclear cases run to 40. The false-alarm bound does not change.
+
 ``--decision rule`` keeps the original pass-rule comparison (a cell regresses when the
 baseline passed it, the candidate failed it, and the fall rate rose by more than
 ``--tolerance``). It is simple to explain but raises frequent false alarms on noisy
@@ -154,7 +157,8 @@ def _rule_status(bc, c, delta, tolerance) -> str:
 
 def compare_cells(baseline: list, candidate: list, tolerance: float = 0.0,
                   decision: str = "stat", alpha: float = gate_stats.DEFAULT_ALPHA,
-                  run_stage2=None, pooled_test: str = "sign") -> dict:
+                  run_stage2=None, pooled_test: str = "sign",
+                  early_stop: int | None = None) -> dict:
     """Compare the two runs cell by cell and decide the gate.
 
     Every row carries both the statistical result (discordant counts, p, Holm p) and the
@@ -164,7 +168,8 @@ def compare_cells(baseline: list, candidate: list, tolerance: float = 0.0,
 
     ``run_stage2(cell_ids) -> pairs`` turns on escalation (``--decision stat`` only): the
     suspect cells are re-run on fresh seeds and decided again, each stage at alpha/2
-    (gate_stats.two_stage)."""
+    (gate_stats.two_stage). ``early_stop`` is passed on to it, and changes ``run_stage2``
+    to ``(cell_ids, start, stop) -> pairs``."""
     if decision not in DECISIONS:
         raise ValueError(f"decision must be one of {DECISIONS}")
     if tolerance < 0:
@@ -178,7 +183,7 @@ def compare_cells(baseline: list, candidate: list, tolerance: float = 0.0,
         pairs.append((c["id"], bc, c))
     if decision == "stat" and run_stage2 is not None:
         two = gate_stats.two_stage(pairs, run_stage2, alpha=alpha, tolerance=tolerance,
-                                   pooled_test=pooled_test)
+                                   pooled_test=pooled_test, early_stop=early_stop)
         stat, stage2 = two["stage1"], two["stage2"]
     else:
         two = None
@@ -227,7 +232,8 @@ def compare_cells(baseline: list, candidate: list, tolerance: float = 0.0,
         regressed = bool(new_failing)
     return {"rows": rows, "new_failing_cells": new_failing, "warnings": warnings,
             "regressed": bool(regressed), "decision": decision, "stat": stat,
-            "alpha": alpha, "stage2": stage2, "escalated": two["escalated"] if two else []}
+            "alpha": alpha, "stage2": stage2, "escalated": two["escalated"] if two else [],
+            "stage2_seeds": two["stage2_seeds"] if two else None}
 
 
 def summary_block(cells: list, budget: str, seeds, horizon) -> dict:
@@ -250,7 +256,8 @@ def _escalation_block(comparison, escalation_seeds):
     if not comparison.get("escalated"):
         return {"seeds": list(escalation_seeds or []), "cells": [], "pooled": None,
                 "cell_tests": []}
-    return {"seeds": list(escalation_seeds), "cells": list(comparison["escalated"]),
+    return {"seeds": list(escalation_seeds)[:comparison.get("stage2_seeds")],
+            "cells": list(comparison["escalated"]),
             "pooled": {k: (round(v, 6) if isinstance(v, float) else v)
                        for k, v in s2["pooled"].items()},
             "cell_tests": [{"id": t["id"], "up": t["up"], "down": t["down"],
@@ -353,8 +360,10 @@ def to_markdown(report: dict, comparison: dict, *, baseline_name: str, notes=())
         lines.append(f"- sensitivity: {per}; {pool}")
     esc = g["escalation"]
     if esc["cells"]:
-        lines.append(f"- escalated: {', '.join(f'`{c}`' for c in esc['cells'])} re-run on "
-                     f"{len(esc['seeds'])} fresh seeds (each stage at alpha/2)")
+        used, most = len(esc["seeds"]), comparison.get("early_max")
+        how = f"stopped after {used} of up to {most}" if most and used < most else f"re-run on {used}"
+        lines.append(f"- escalated: {', '.join(f'`{c}`' for c in esc['cells'])} {how} "
+                     f"fresh seeds (each stage at alpha/2)")
     elif g["decision"] == "stat" and esc["seeds"]:
         lines.append(f"- escalation: armed ({len(esc['seeds'])} fresh seeds), nothing "
                      f"suspect to re-run")
@@ -452,6 +461,7 @@ def make_sim_evaluator(robot: str, bat, opts=None, log=print):
     backend = ratings.backend_name()
 
     battery_ids = [cid for cid, _ in bat.cells]
+    runners = {}      # escalation calls again with the same checkpoint: compile it once
 
     def evaluate_fn(spec, cells, seeds, horizon):
         # Always the full battery batch (one compiled shape); a subset (escalation) just
@@ -459,10 +469,14 @@ def make_sim_evaluator(robot: str, bat, opts=None, log=print):
         unknown = [c["id"] for c in cells if c["id"] not in battery_ids]
         if unknown:
             raise ValueError(f"cells not in the battery: {unknown}")
-        policy_fn, _norm, _map, label = load_policy(target, env, spec, opts)
+        key = (str(spec), int(horizon))
+        if key not in runners:
+            policy_fn, _norm, _map, label = load_policy(target, env, spec, opts)
+            runners[key] = label, ratings.make_runner(target, env, policy_fn, space,
+                                                      int(horizon), thresholds)
+        label, run = runners[key]
         log(f"gate: {label}: {len(cells)} cells x {len(seeds)} seeds x {horizon} steps "
             f"(first call compiles, ~1-3 min on CPU) ...")
-        run = ratings.make_runner(target, env, policy_fn, space, int(horizon), thresholds)
         want = {c["id"] for c in cells}
         out = {cid: [] for cid in battery_ids if cid in want}
         for s in seeds:
@@ -483,7 +497,8 @@ def make_sim_evaluator(robot: str, bat, opts=None, log=print):
 def run_gate(*, robot, baseline, candidate, battery=None, budget="standard",
              tolerance=0.0, decision="stat", alpha=gate_stats.DEFAULT_ALPHA,
              escalate_to=None, evaluate_fn=None, backend=None, opts=None,
-             candidate_name=None, baseline_name=None, log=print, pooled_test="sign"):
+             candidate_name=None, baseline_name=None, log=print, pooled_test="sign",
+             early_stop=False):
     """Evaluate both checkpoints on the same cells/seeds; return (report, comparison,
     markdown). ``evaluate_fn(spec, cells, seeds, horizon) -> {cell_id: falls | [0/1]}``
     is injected in tests; the default builds the simulator evaluator."""
@@ -503,6 +518,9 @@ def run_gate(*, robot, baseline, candidate, battery=None, budget="standard",
         escalate_to = DEFAULT_ESCALATE_TO[budget]
     if escalate_to < 0:
         raise ValueError("--escalate-to must be >= 0")
+    if early_stop and (decision != "stat" or escalate_to < gate_stats.MIN_EARLY_STOP):
+        raise ValueError("--early-stop needs --decision stat and --escalate-to "
+                         f"{gate_stats.MIN_EARLY_STOP} or more")
     for label, spec in (("baseline", baseline), ("candidate", candidate)):
         if not ratings.policy_file(spec).is_file():
             raise FileNotFoundError(f"{label} checkpoint not found: "
@@ -526,13 +544,15 @@ def run_gate(*, robot, baseline, candidate, battery=None, budget="standard",
         return [cell_result(c["id"], res[c["id"]], len(on), bat.pass_num, bat.pass_den)
                 for c in which]
 
-    esc_seeds = [ESCALATION_SEED_BASE + i for i in range(escalate_to)]
+    n_fresh = gate_stats.early_looks(escalate_to)[-1][0] if early_stop else escalate_to
+    esc_seeds = [ESCALATION_SEED_BASE + i for i in range(n_fresh)]
 
-    def run_stage2(cell_ids):
+    def run_stage2(cell_ids, start=0, stop=None):
+        fresh = esc_seeds[start:stop]
         which = [c for c in cells if c["id"] in set(cell_ids)]
-        log(f"gate: escalating {len(which)} suspect cell(s) to {len(esc_seeds)} fresh "
+        log(f"gate: escalating {len(which)} suspect cell(s) to {len(fresh)} fresh "
             f"seeds: {', '.join(cell_ids)}")
-        b2, c2 = run_one(baseline, which, esc_seeds), run_one(candidate, which, esc_seeds)
+        b2, c2 = run_one(baseline, which, fresh), run_one(candidate, which, fresh)
         return [(b["id"], b, c) for b, c in zip(b2, c2)]
 
     base_cells = run_one(baseline)
@@ -540,7 +560,8 @@ def run_gate(*, robot, baseline, candidate, battery=None, budget="standard",
     comparison = compare_cells(
         base_cells, cand_cells, tolerance, decision, alpha,
         run_stage2=run_stage2 if (decision == "stat" and esc_seeds) else None,
-        pooled_test=pooled_test)
+        pooled_test=pooled_test, early_stop=escalate_to if early_stop else None)
+    comparison["early_max"] = n_fresh if early_stop else None
     b_nom = next((c for c in base_cells if c["id"] == "nominal"), None)
     if b_nom is not None and not b_nom["passed"]:
         notes.append("the BASELINE fails the nominal cell; check it with "
@@ -598,6 +619,11 @@ def add_args(ap):
                     help="re-run cells where the candidate fell more, but not significantly, "
                          "on this many fresh seeds (default: 32 for standard, 0 = off for "
                          "smoke). Costs only the suspect cells; false alarms stay <= --alpha")
+    ap.add_argument("--early-stop", action="store_true",
+                    help="check the escalation part-way (8 and 16 of 32 seeds) and stop once "
+                         "the answer is clear; unclear cases run 25%% longer than "
+                         "--escalate-to. Needs --escalate-to 32 or more. False alarms "
+                         "stay <= --alpha")
     ap.add_argument("--tolerance", type=float, default=0.0,
                     help="fall-rate margin: an increase at or below this never fails "
                          "the build, however significant")
@@ -635,6 +661,7 @@ def gate(args, evaluate_fn=None, backend=None, environ=None, opener=None) -> int
             alpha=getattr(args, "alpha", gate_stats.DEFAULT_ALPHA),
             escalate_to=getattr(args, "escalate_to", None),
             pooled_test=getattr(args, "pooled_test", "sign"),
+            early_stop=getattr(args, "early_stop", False),
             evaluate_fn=evaluate_fn, backend=backend, opts=_adapter_opts(args),
             candidate_name=args.candidate_name, baseline_name=args.baseline_name)
     except (FileNotFoundError, ValueError, KeyError) as e:   # BatteryError is a ValueError

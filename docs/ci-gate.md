@@ -90,6 +90,28 @@ from stage-1 data does not bias it and the overall false-alarm bound still holds
 Escalation costs only the suspect cells. It defaults to 32 seeds for `standard` and is off
 for `smoke` (a CPU runner pays for every rollout); pass `--escalate-to 16` to turn it on.
 
+**Stopping the escalation early (`--early-stop`).** Escalation is most of a standard gate's
+cost: each fresh seed re-runs the whole battery batch, so 32 seeds cost four times the
+first stage. With this flag the gate checks the evidence at 8 and 16 fresh seeds. It stops
+if the regression is already significant, or if no test has a 5% chance of becoming
+significant. Unclear cases run to 40 seeds, 25% more than without the flag.
+
+| scenario (8 battery seeds) | detected, 32 seeds | detected, early stop | mean fresh seeds |
+|---|---|---|---|
+| **no change** (any alarm is false) | 0.9% | 0.7% | 28.7 → **13.2** |
+| one cell 2% to 50% | 99.0% | 98.1% | 32.0 → 33.8 |
+| one cell 2% to 25% | 45.0% | 50.3% | 31.5 → 30.4 |
+| every cell +10 points | 98.4% | 97.7% | 32.0 → 24.3 |
+| every cell +5 points | 46.4% | 44.1% | 32.0 → 28.0 |
+
+From `python scripts/gate_power.py --seeds 8 --rho 0.5` with and without `--early-stop`.
+
+The three looks spend 10%, 20% and 70% of stage 2's alpha, so the false-alarm bound holds
+by the same union argument, for any battery. The saving comes mostly from releases where
+nothing got worse. A regression confined to one cell saves little or costs slightly more.
+It needs `--escalate-to 32` or more: with 16, the first look came after 4 seeds and gave up
+on a real regression in our simulator check.
+
 A cell that was escalated is labelled on its fresh-seed evidence: `REGRESSED
 (escalated)`, `cleared on more seeds`, or `worse, not significant` (a warning, exit 0).
 
@@ -252,7 +274,7 @@ changes the exit code. `--no-upload` disables it.
 
 `action.yml` at the repo root is a composite action. Inputs: `robot`, `baseline`,
 `candidate`, `battery` (empty = the robot's battery), `budget` (default `smoke`),
-`decision` (default `stat`), `pooled-test` (empty = `sign`), `alpha` (default `0.05`), `escalate-to` (empty = the budget's
+`decision` (default `stat`), `pooled-test` (empty = `sign`), `early-stop` (default `false`), `alpha` (default `0.05`), `escalate-to` (empty = the budget's
 default), `tolerance`, `python-version`, plus `engine-ref`, `repo-token`, `api-key`,
 `project`, `out`. It installs the engine, runs the gate, appends the markdown summary to
 `$GITHUB_STEP_SUMMARY`, uploads `gate.json` as the `breakpoint-gate-report` artifact (even

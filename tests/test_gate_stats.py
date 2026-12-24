@@ -265,3 +265,78 @@ def test_pooled_t_two_stage_false_alarm_rate_is_controlled_under_the_null():
         alarms += S.two_stage(s1, lambda ids: [(i, cell(rates[int(i)], 32), cell(rates[int(i)], 32))
                                                for i in ids], pooled_test="t")["regressed"]
     assert alarms / trials <= 0.05
+
+
+# ---------------------------------------------------------------- early-stopping escalation
+
+def _early(stage2_cell, up1=1, **kw):
+    """One suspect cell; ``stage2_cell(i) -> (baseline, candidate)`` is fresh seed i. Returns
+    the result and the seed ranges asked for."""
+    asked = []
+
+    def stage2(ids, start, stop):
+        asked.append((start, stop))
+        rows = [stage2_cell(i) for i in range(start, stop)]
+        return [(i, _cell([b for b, _ in rows]), _cell([c for _, c in rows])) for i in ids]
+
+    s1 = [("a", _cell([0] * 8), _cell([1] * up1 + [0] * (8 - up1))), ("b", _cell([0] * 8), _cell([0] * 8))]
+    return S.two_stage(s1, stage2, early_stop=32, **kw), asked
+
+
+def test_early_looks_schedule():
+    assert S.early_looks(32) == ((8, 0.1), (16, 0.2), (40, 0.7))
+    assert sum(w for _, w in S.early_looks(64)) == pytest.approx(1.0)
+    with pytest.raises(ValueError):
+        S.early_looks(31)
+
+
+def test_early_stop_flags_a_clear_regression_at_the_second_look():
+    res, asked = _early(lambda i: (0, 1))
+    # one cell at 8 vs 0 has p = 0.0039, above look 1's strict share, so it takes 16
+    assert res["regressed"] is True and asked == [(0, 8), (8, 16)] and res["stage2_seeds"] == 16
+
+
+def test_early_stop_clears_noise_at_the_first_look():
+    res, asked = _early(lambda i: (0, 0))
+    assert res["regressed"] is False and asked == [(0, 8)]
+
+
+def test_early_stop_keeps_going_when_unclear_and_never_reruns_a_seed():
+    res, asked = _early(lambda i: (0, int(i % 4 == 0)))        # 25%: 2, 4, then 10 falls
+    assert asked == [(0, 8), (8, 16), (16, 40)]
+    assert res["stage2"]["cells"][0]["up"] == 10 and res["stage2_seeds"] == 40
+    assert res["regressed"] is True
+
+
+def test_early_stop_each_look_only_spends_its_share():
+    # 7 vs 0 at 8 seeds: p = 0.0078. Enough at the full stage-2 level, not at look 1's share
+    res, asked = _early(lambda i: (0, int(i % 8 != 0)))
+    assert asked[0] == (0, 8) and len(asked) > 1 and res["regressed"] is True
+
+
+def test_early_stop_works_without_per_seed_outcomes():
+    def stage2(ids, start, stop):
+        n = stop - start
+        return [(i, {"falls": 0, "n": n}, {"falls": n, "n": n}) for i in ids]
+
+    s1 = [("a", _cell([0] * 8), _cell([1] + [0] * 7))]
+    assert S.two_stage(s1, stage2, early_stop=32)["regressed"] is True
+
+
+def test_early_stop_false_alarm_rate_is_controlled_under_the_null():
+    import random
+
+    rng = random.Random(3)
+    rates, trials, alarms, seeds = [0.0, 0.02, 0.1, 0.2, 0.4] * 3, 1500, 0, 0
+
+    def cell(p, n):
+        return _cell([int(rng.random() < p) for _ in range(n)])
+
+    for _ in range(trials):
+        s1 = [(str(i), cell(p, 8), cell(p, 8)) for i, p in enumerate(rates)]
+        res = S.two_stage(s1, lambda ids, a, b: [(i, cell(rates[int(i)], b - a), cell(rates[int(i)], b - a))
+                                                 for i in ids], early_stop=32)
+        alarms += res["regressed"]
+        seeds += res["stage2_seeds"]
+    assert alarms / trials <= 0.05
+    assert seeds / trials < 24

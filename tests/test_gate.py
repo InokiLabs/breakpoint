@@ -534,3 +534,49 @@ def test_gate_command_uses_the_pooled_test_flag(ckpts, tmp_path):
     assert G.gate(_args(b, c, tmp_path / "s.json", **args), evaluate_fn=ev, backend="mjx-cpu") == 0
     assert G.gate(_args(b, c, tmp_path / "t.json", pooled_test="t", **args), evaluate_fn=ev,
                   backend="mjx-cpu") == 1
+
+
+def test_early_stop_runs_fewer_escalation_seeds_and_reports_the_ones_it_ran(ckpts):
+    b, c = ckpts
+    ev = mock_eval({"cand.pkl": {"push-light": lambda s: s == 0 or s >= G.ESCALATION_SEED_BASE}})
+    report, comp, md = G.run_gate(robot="go1", baseline=str(b), candidate=str(c), evaluate_fn=ev,
+                                  backend="mjx-cpu", early_stop=True)
+    fresh = [G.ESCALATION_SEED_BASE + i for i in range(16)]
+    assert [call[2] for call in ev.calls][2:] == [fresh[:8], fresh[:8], fresh[8:], fresh[8:]]
+    assert report["gate"]["regressed"] is True
+    assert report["gate"]["escalation"]["seeds"] == fresh
+    assert row(comp, "push-light")["status"] == "REGRESSED (escalated)"
+    assert "stopped after 16 of up to 40 fresh seeds" in md
+    assert not G.ratings.validate_report(report)
+
+
+def test_early_stop_is_off_by_default_and_needs_escalation(ckpts, tmp_path):
+    from breakpoint_mjx.cli import build_parser
+
+    b, c = ckpts
+    base = ["gate", "--baseline", "a.pkl", "--candidate", "b.pkl"]
+    assert build_parser().parse_args(base).early_stop is False
+    assert build_parser().parse_args([*base, "--early-stop"]).early_stop is True
+    for kw in ({"budget": "smoke"}, {"escalate_to": 16}, {"decision": "rule"}):
+        with pytest.raises(ValueError):
+            run(b, c, {}, early_stop=True, **kw)
+    assert G.gate(_args(b, c, tmp_path / "g.json", budget="smoke", early_stop=True),
+                  evaluate_fn=mock_eval({}), backend="mjx-cpu") == 2
+
+
+def test_simulator_is_compiled_once_per_checkpoint(monkeypatch):
+    built = []
+    monkeypatch.setattr("breakpoint_mjx.check_policy._load_env", lambda *a: object())
+    monkeypatch.setattr("breakpoint_mjx.check_policy.load_policy", lambda t, e, spec, o: (None, None, None, spec))
+    monkeypatch.setattr("breakpoint_mjx.accel.tune_for_gpu", lambda: None)
+    monkeypatch.setattr(G.ratings, "backend_name", lambda: "mjx-cpu")
+    bat = G.resolve_battery("go1")
+    monkeypatch.setattr(G.ratings, "make_runner",
+                        lambda *a: built.append(1) or (lambda thetas, s: [{"fall": 0.0}] * len(bat.cells)))
+    ev, _ = G.make_sim_evaluator("go1", bat, log=lambda *a: None)
+    cells = G.battery_cells(bat)
+    for spec in ("a", "b", "a", "b"):
+        ev(spec, cells, [0, 1], 10)
+    assert len(built) == 2
+    ev("a", cells, [0], 20)
+    assert len(built) == 3
