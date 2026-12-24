@@ -31,6 +31,8 @@ from functools import lru_cache
 
 DEFAULT_ALPHA = 0.05
 POOLED_TESTS = ("sign", "t")
+# Smaller escalations look after fewer than 8 seeds and give up on real regressions.
+MIN_EARLY_STOP = 32
 
 
 def binom_sf(k: int, n: int, p: float = 0.5) -> float:
@@ -170,8 +172,66 @@ def escalation_candidates(decision: dict, tolerance: float = 0.0) -> list:
             if t["delta"] > tolerance + 1e-12 and not t["significant"]]
 
 
+def early_looks(n: int) -> tuple:
+    """(seeds so far, share of stage 2's alpha) for each look of an early-stopping
+    escalation: a quarter of ``n``, half of it, and 25% more than ``n`` for unclear cases."""
+    n = int(n)
+    if n < MIN_EARLY_STOP:
+        raise ValueError(f"early stopping needs at least {MIN_EARLY_STOP} escalation seeds")
+    return ((n // 4, 0.1), (n // 2, 0.2), (n + n // 4, 0.7))
+
+
+@lru_cache(maxsize=4096)
+def _up_needed(m: int, alpha: float) -> int:
+    """Fewest of ``m`` discordant pairs that must go against the candidate for p < alpha."""
+    return next((up for up in range(m // 2, m + 1) if sign_test_p(up, m - up) < alpha), m + 1)
+
+
+def _chance_at_last_look(up: int, down: int, n: int, left: int, alpha: float) -> float:
+    """Rough chance that a test reaches ``alpha`` after ``left`` more pairs if the trend so
+    far continues. It only decides when to give up, so it cannot add a false alarm."""
+    pu, pd = (up + 0.5) / (n + 1), (down + 0.5) / (n + 1)
+    m = round(up + down + (pu + pd) * left)
+    gap = 2 * _up_needed(m, alpha) - m - (up - down) - (pu - pd) * left
+    spread = math.sqrt(2.0 * left * max(pu + pd - (pu - pd) ** 2, 1e-9))
+    return 0.5 * math.erfc(gap / spread)
+
+
+def _hopeless(pairs, n: int, last: int, alpha: float) -> bool:
+    """No test, pooled or per cell, has a 5% chance of flagging at the last look."""
+    tests = [cell_test(b, c) for _, b, c in pairs]
+    if any(t["up"] is None for t in tests):
+        return False                       # pairing unknown: no trend to project
+    k, left, half = len(tests), last - n, alpha / 2.0
+    up, down = sum(t["up"] for t in tests), sum(t["down"] for t in tests)
+    return (_chance_at_last_look(up, down, n * k, left * k, half) < 0.05
+            and all(_chance_at_last_look(t["up"], t["down"], n, left, half / k) < 0.05
+                    for t in tests))
+
+
+def _merge(old: dict, new: dict) -> dict:
+    out = {"falls": old["falls"] + new["falls"], "n": old["n"] + new["n"]}
+    if old.get("outcomes") is not None and new.get("outcomes") is not None:
+        out["outcomes"] = [*old["outcomes"], *new["outcomes"]]
+    return out
+
+
+def _early_stage2(suspects, run_stage2, looks, alpha, tolerance, pooled_test):
+    """(decision, seeds used): decide at each look, stop on a regression or when hopeless."""
+    pairs, done, last = None, 0, looks[-1][0]
+    for n, share in looks:
+        new = run_stage2(suspects, done, n)
+        pairs = new if pairs is None else [(i, _merge(b, b2), _merge(c, c2))
+                                           for (i, b, c), (_, b2, c2) in zip(pairs, new)]
+        done = n
+        s2 = decide(pairs, alpha=alpha * share, tolerance=tolerance, pooled_test=pooled_test)
+        if s2["regressed"] or n == last or _hopeless(pairs, n, last, alpha * looks[-1][1]):
+            return s2, n
+
+
 def two_stage(stage1_pairs, run_stage2, alpha: float = DEFAULT_ALPHA,
-              tolerance: float = 0.0, pooled_test: str = "sign") -> dict:
+              tolerance: float = 0.0, pooled_test: str = "sign",
+              early_stop: int | None = None) -> dict:
     """Adaptive gate: decide on the battery's seeds, then re-run only the suspect cells on
     FRESH seeds and decide again.
 
@@ -179,15 +239,24 @@ def two_stage(stage1_pairs, run_stage2, alpha: float = DEFAULT_ALPHA,
     cells to escalate from stage-1 data does not bias it, and by the union bound the
     overall false-alarm probability is at most alpha. ``run_stage2(cell_ids)`` returns the
     stage-2 pairs (same shape as ``stage1_pairs``) for those cells; it is not called when
-    nothing is suspect."""
+    nothing is suspect.
+
+    ``early_stop=n`` (the escalation size) looks at stage 2 as it runs (``early_looks``) and
+    stops once it is clear. Each look spends its own share of stage 2's alpha, so the bound
+    holds by the same union argument. ``run_stage2(cell_ids, start, stop)`` then returns
+    only fresh seeds ``start`` to ``stop - 1``."""
     s1 = decide(stage1_pairs, alpha=alpha / 2.0, tolerance=tolerance,
                 pooled_test=pooled_test)
     suspects = escalation_candidates(s1, tolerance)
-    s2 = None
-    if suspects:
+    s2, used = None, 0
+    if suspects and early_stop is not None:
+        s2, used = _early_stage2(suspects, run_stage2, early_looks(early_stop), alpha / 2.0,
+                                 tolerance, pooled_test)
+    elif suspects:
         s2 = decide(run_stage2(suspects), alpha=alpha / 2.0, tolerance=tolerance,
                     pooled_test=pooled_test)
     return {"stage1": s1, "stage2": s2, "escalated": suspects,
+            "stage2_seeds": used if early_stop is not None else None,
             "regressed": bool(s1["regressed"] or (s2 is not None and s2["regressed"]))}
 
 

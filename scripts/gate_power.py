@@ -81,21 +81,25 @@ def stat_regressed(base, cand, alpha=0.05, pooled_test="sign") -> bool:
 
 
 def escalate_regressed(rng, p_base, p_cand, base, cand, rho, escalate_to,
-                       alpha=0.05, pooled_test="sign") -> bool:
-    """stat with escalation: suspect cells re-run on ``escalate_to`` fresh seeds."""
+                       alpha=0.05, pooled_test="sign", early_stop=False) -> tuple:
+    """stat with escalation: suspect cells re-run on ``escalate_to`` fresh seeds. Returns
+    (regressed, fresh seeds used)."""
     def pairs_of(b, c, ids):
         return [(str(i), {"falls": int(b[k].sum()), "n": b.shape[1],
                           "outcomes": b[k].tolist()},
                  {"falls": int(c[k].sum()), "n": c.shape[1], "outcomes": c[k].tolist()})
                 for k, i in enumerate(ids)]
 
-    def stage2(ids):
+    def stage2(ids, start=0, stop=escalate_to):
         idx = [int(i) for i in ids]
-        b2, c2 = draw(rng, p_base[idx], p_cand[idx], escalate_to, rho)
+        b2, c2 = draw(rng, p_base[idx], p_cand[idx], stop - start, rho)
         return pairs_of(b2, c2, idx)
 
-    return gate_stats.two_stage(pairs_of(base, cand, range(base.shape[0])), stage2,
-                                alpha=alpha, pooled_test=pooled_test)["regressed"]
+    res = gate_stats.two_stage(pairs_of(base, cand, range(base.shape[0])), stage2,
+                               alpha=alpha, pooled_test=pooled_test,
+                               early_stop=escalate_to if early_stop else None)
+    used = res["stage2_seeds"] if early_stop else escalate_to * bool(res["escalated"])
+    return res["regressed"], used
 
 
 def scenarios():
@@ -118,6 +122,7 @@ def main(argv=None):
     ap.add_argument("--escalate-to", type=int, default=32,
                     help="fresh seeds per suspect cell for the 'stat+esc' column")
     ap.add_argument("--pooled-test", default="sign", choices=gate_stats.POOLED_TESTS)
+    ap.add_argument("--early-stop", action="store_true")
     ap.add_argument("--out", default=None)
     args = ap.parse_args(argv)
 
@@ -126,20 +131,25 @@ def main(argv=None):
     for rho in args.rho:
         for n in args.seeds:
             for name, p_cand in scenarios():
-                r = s = e = 0
+                r = s = e = fresh = 0
                 for _ in range(args.trials):
                     b, c = draw(rng, BASE_P, p_cand, n, rho)
                     r += rule_regressed(b, c)
                     s += stat_regressed(b, c, pooled_test=args.pooled_test)
-                    e += escalate_regressed(rng, BASE_P, p_cand, b, c, rho,
+                    hit, used = escalate_regressed(rng, BASE_P, p_cand, b, c, rho,
                                             args.escalate_to,
-                                            pooled_test=args.pooled_test)
+                                            pooled_test=args.pooled_test,
+                                            early_stop=args.early_stop)
+                    e += hit
+                    fresh += used
                 t = args.trials
                 rows.append({"scenario": name, "seeds": n, "rho": rho,
                              "rule": r / t, "stat": s / t, "stat_escalated": e / t,
-                             "escalate_to": args.escalate_to})
+                             "escalate_to": args.escalate_to,
+                             "mean_fresh_seeds": fresh / t})
                 print(f"rho={rho:.1f} seeds={n:>2} {name:<26} rule={r / t:6.1%} "
-                      f"stat={s / t:6.1%} stat+esc{args.escalate_to}={e / t:6.1%}",
+                      f"stat={s / t:6.1%} stat+esc{args.escalate_to}={e / t:6.1%} "
+                      f"fresh seeds={fresh / t:4.1f}",
                       flush=True)
     if args.out:
         Path(args.out).write_text(json.dumps({"trials": args.trials,

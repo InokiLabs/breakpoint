@@ -47,6 +47,10 @@ inputs:
     description: "Fresh seeds for cells that got worse but not significantly (empty = 32 for standard, 0 for smoke)."
     required: false
     default: ""
+  early-stop:
+    description: "true = stop re-checking suspect cells once the answer is clear (needs escalate-to 32 or more, the standard default)."
+    required: false
+    default: "false"
   python-version:
     description: "Python version to install the engine under (>= 3.11)."
     required: false
@@ -119,6 +123,7 @@ runs:
         BP_ALPHA: ${{ inputs.alpha }}
         BP_ESCALATE: ${{ inputs.escalate-to }}
         BP_POOLED_TEST: ${{ inputs.pooled-test }}
+        BP_EARLY_STOP: ${{ inputs.early-stop }}
         BP_GATE_OUT: ${{ inputs.out }}
         BREAKPOINT_API_KEY: ${{ inputs.api-key }}
         BREAKPOINT_PROJECT: ${{ inputs.project }}
@@ -128,6 +133,7 @@ runs:
         if [ -n "$BP_BATTERY" ]; then extra+=(--battery "$BP_BATTERY"); fi
         if [ -n "$BP_ESCALATE" ]; then extra+=(--escalate-to "$BP_ESCALATE"); fi
         if [ -n "$BP_POOLED_TEST" ]; then extra+=(--pooled-test "$BP_POOLED_TEST"); fi
+        if [ "$BP_EARLY_STOP" = "true" ]; then extra+=(--early-stop); fi
         breakpoint gate \
           --robot "$BP_ROBOT" \
           --baseline "$BP_BASELINE" \
