@@ -39,6 +39,10 @@ inputs:
     description: "False-alarm budget for decision stat."
     required: false
     default: "0.05"
+  pooled-test:
+    description: "Battery-wide test for decision stat: sign, or t (more sensitive, but false alarms can slightly exceed alpha on very uneven batteries). Empty = the engine's default."
+    required: false
+    default: ""
   escalate-to:
     description: "Fresh seeds for cells that got worse but not significantly (empty = 32 for standard, 0 for smoke)."
     required: false
@@ -114,6 +118,7 @@ runs:
         BP_DECISION: ${{ inputs.decision }}
         BP_ALPHA: ${{ inputs.alpha }}
         BP_ESCALATE: ${{ inputs.escalate-to }}
+        BP_POOLED_TEST: ${{ inputs.pooled-test }}
         BP_GATE_OUT: ${{ inputs.out }}
         BREAKPOINT_API_KEY: ${{ inputs.api-key }}
         BREAKPOINT_PROJECT: ${{ inputs.project }}
@@ -122,6 +127,7 @@ runs:
         extra=()
         if [ -n "$BP_BATTERY" ]; then extra+=(--battery "$BP_BATTERY"); fi
         if [ -n "$BP_ESCALATE" ]; then extra+=(--escalate-to "$BP_ESCALATE"); fi
+        if [ -n "$BP_POOLED_TEST" ]; then extra+=(--pooled-test "$BP_POOLED_TEST"); fi
         breakpoint gate \
           --robot "$BP_ROBOT" \
           --baseline "$BP_BASELINE" \

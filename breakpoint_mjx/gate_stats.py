@@ -15,6 +15,11 @@ probability stays at or below alpha whatever the number of cells:
   * per cell: one sign test per cell, Holm-adjusted across cells (catches one badly
     regressed cell even when other cells improved and cancel it out of the pooled count).
 
+``pooled_test="t"`` swaps the pooled sign test for the paired t statistic with a
+calibrated p-value (``paired_t_p``). It has more power on the same seeds, but the alpha
+bound above then holds only when pairs disagree about equally often in every cell. The
+per-cell tests do not change.
+
 When an evaluator only reports per-cell fall counts (no per-seed outcomes), the pairing is
 unknown and each test falls back to the one-sided Fisher exact test on the counts, which
 is valid but has less power. The report names the method used.
@@ -22,8 +27,10 @@ is valid but has less power. The report names the method used.
 from __future__ import annotations
 
 import math
+from functools import lru_cache
 
 DEFAULT_ALPHA = 0.05
+POOLED_TESTS = ("sign", "t")
 
 
 def binom_sf(k: int, n: int, p: float = 0.5) -> float:
@@ -52,6 +59,46 @@ def sign_test_p(up: int, down: int) -> float:
     if up < 0 or down < 0:
         raise ValueError("discordant counts must be >= 0")
     return binom_sf(up, up + down, 0.5)
+
+
+@lru_cache(maxsize=4096)
+def paired_t_p(up: int, down: int, n: int) -> float:
+    """One-sided p-value of the paired t statistic over ``n`` pairs, calibrated
+    instead of read from the t table, which is too optimistic when falls are rare (4 vs 0
+    in 120 pairs: table 0.022, calibrated 0.027).
+
+    On 0/1 outcomes the paired t orders results exactly as (up - down) / sqrt(up + down).
+    The p-value is the chance of a result at least that extreme when both checkpoints are
+    equal, maximised over the unknown share of pairs that disagree. That is
+    valid when all pairs share one such chance, NOT for every mix of cells: if exactly 5 of
+    120 pairs always disagree, 5 vs 0 happens 3.1% of the time but gets p < 0.025. A
+    version valid for every mix has less power than the sign test, so it is not offered."""
+    up, down, n = int(up), int(down), int(n)
+    if up < 0 or down < 0 or up + down > n:
+        raise ValueError("discordant counts must be >= 0 and sum to at most n")
+    if up <= down:
+        return 1.0
+    lf = [math.lgamma(i + 1) for i in range(n + 1)]
+    d2, m0 = (up - down) ** 2, up + down
+    tail = [0.0] * (n + 1)               # P(at least as extreme | m discordant pairs)
+    for m in range(1, n + 1):
+        lead = math.isqrt((d2 * m - 1) // m0) + 1      # smallest up - down that qualifies
+        k = (m + lead + 1) // 2
+        if k <= m:
+            term = math.exp(lf[m] - lf[k] - lf[m - k] - m * math.log(2.0))
+            while term > 1e-18 and k <= m:
+                tail[m] += term
+                term *= (m - k) / (k + 1)
+                k += 1
+    comb = [lf[n] - lf[m] - lf[n - m] for m in range(n + 1)]
+    steps = int(6.3 * math.sqrt(n)) + 1   # spacing well below the binomial's spread
+    worst = tail[n]                       # every pair disagrees
+    for i in range(1, steps):
+        q = math.sin(i * math.pi / (2 * steps)) ** 2
+        lq, lr = math.log(q), math.log1p(-q)
+        worst = max(worst, sum(math.exp(comb[m] + m * lq + (n - m) * lr) * tail[m]
+                               for m in range(1, n + 1) if tail[m]))
+    return min(1.0, worst)
 
 
 def fisher_one_sided(cand_falls: int, cand_n: int, base_falls: int, base_n: int) -> float:
@@ -91,12 +138,12 @@ def holm_adjust(pvals) -> list:
     return adj
 
 
-def min_detectable_up(n_pairs: int, alpha: float) -> int | None:
+def min_detectable_up(n_pairs: int, alpha: float, test: str = "sign") -> int | None:
     """Smallest number of discordant 'candidate falls' pairs (with zero the other way)
-    that a sign test over ``n_pairs`` pairs can call significant at ``alpha``; None when
+    that ``test`` over ``n_pairs`` pairs can call significant at ``alpha``; None when
     even a clean sweep cannot (too few seeds for that alpha)."""
     for up in range(1, int(n_pairs) + 1):
-        if sign_test_p(up, 0) < alpha:
+        if (paired_t_p(up, 0, n_pairs) if test == "t" else sign_test_p(up, 0)) < alpha:
             return up
     return None
 
@@ -124,7 +171,7 @@ def escalation_candidates(decision: dict, tolerance: float = 0.0) -> list:
 
 
 def two_stage(stage1_pairs, run_stage2, alpha: float = DEFAULT_ALPHA,
-              tolerance: float = 0.0) -> dict:
+              tolerance: float = 0.0, pooled_test: str = "sign") -> dict:
     """Adaptive gate: decide on the battery's seeds, then re-run only the suspect cells on
     FRESH seeds and decide again.
 
@@ -133,27 +180,33 @@ def two_stage(stage1_pairs, run_stage2, alpha: float = DEFAULT_ALPHA,
     overall false-alarm probability is at most alpha. ``run_stage2(cell_ids)`` returns the
     stage-2 pairs (same shape as ``stage1_pairs``) for those cells; it is not called when
     nothing is suspect."""
-    s1 = decide(stage1_pairs, alpha=alpha / 2.0, tolerance=tolerance)
+    s1 = decide(stage1_pairs, alpha=alpha / 2.0, tolerance=tolerance,
+                pooled_test=pooled_test)
     suspects = escalation_candidates(s1, tolerance)
     s2 = None
     if suspects:
-        s2 = decide(run_stage2(suspects), alpha=alpha / 2.0, tolerance=tolerance)
+        s2 = decide(run_stage2(suspects), alpha=alpha / 2.0, tolerance=tolerance,
+                    pooled_test=pooled_test)
     return {"stage1": s1, "stage2": s2, "escalated": suspects,
             "regressed": bool(s1["regressed"] or (s2 is not None and s2["regressed"]))}
 
 
-def decide(pairs, alpha: float = DEFAULT_ALPHA, tolerance: float = 0.0) -> dict:
+def decide(pairs, alpha: float = DEFAULT_ALPHA, tolerance: float = 0.0,
+           pooled_test: str = "sign") -> dict:
     """The gate verdict over all cells.
 
     ``pairs`` is a list of (cell_id, base_cell, cand_cell). A cell is flagged when its
     Holm-adjusted p is below alpha/2 and its fall-rate increase exceeds ``tolerance``; the
     battery is flagged when the pooled p is below alpha/2 and the pooled fall-rate
-    increase exceeds ``tolerance``. ``regressed`` is either. Returns per-cell results in
+    increase exceeds ``tolerance``. ``pooled_test`` picks the pooled p-value: ``sign`` or
+    ``t`` (``paired_t_p``). ``regressed`` is either. Returns per-cell results in
     input order plus the pooled block."""
     if not 0.0 < alpha < 1.0:
         raise ValueError("alpha must be in (0, 1)")
     if tolerance < 0:
         raise ValueError("tolerance must be >= 0")
+    if pooled_test not in POOLED_TESTS:
+        raise ValueError(f"pooled_test must be one of {POOLED_TESTS}")
     half = alpha / 2.0
     cells = []
     for cid, b, c in pairs:
@@ -175,7 +228,7 @@ def decide(pairs, alpha: float = DEFAULT_ALPHA, tolerance: float = 0.0) -> dict:
     if paired:
         up = sum(t["up"] for t in cells)
         down = sum(t["down"] for t in cells)
-        p_pool = sign_test_p(up, down)
+        p_pool = paired_t_p(up, down, n_c) if pooled_test == "t" else sign_test_p(up, down)
     else:
         up = down = None
         p_pool = fisher_one_sided(tot_c, n_c, tot_b, n_b) if n_b and n_c else 1.0
@@ -183,7 +236,9 @@ def decide(pairs, alpha: float = DEFAULT_ALPHA, tolerance: float = 0.0) -> dict:
     pooled_sig = bool(p_pool < half and pooled_delta > tolerance + 1e-12)
     per_seed_pairs = (n_c // max(len(cells), 1)) if cells else 0
     return {
-        "method": ("paired exact sign test (pooled + Holm per cell)" if paired else
+        "method": (("paired t, calibrated p (pooled) + exact sign test (Holm per cell)"
+                    if pooled_test == "t" else
+                    "paired exact sign test (pooled + Holm per cell)") if paired else
                    "one-sided Fisher exact test (pooled + Holm per cell; per-seed "
                    "outcomes unavailable)"),
         "alpha": alpha,
@@ -193,5 +248,5 @@ def decide(pairs, alpha: float = DEFAULT_ALPHA, tolerance: float = 0.0) -> dict:
         "regressed": pooled_sig or any(t["significant"] for t in cells),
         # what this run could have detected at all, so a pass is read for what it is
         "min_up_per_cell": min_detectable_up(per_seed_pairs, half / max(len(cells), 1)),
-        "min_up_pooled": min_detectable_up(n_c, half),
+        "min_up_pooled": min_detectable_up(n_c, half, pooled_test if paired else "sign"),
     }

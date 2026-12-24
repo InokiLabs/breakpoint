@@ -56,6 +56,30 @@ baseline already fails is tested too: 2/8 falls becoming 8/8 is a regression.
 `--tolerance` is a practical-significance floor: a fall-rate increase at or below it
 never fails the build, however significant.
 
+**A more sensitive pooled test (`--pooled-test t`).** This replaces the pooled sign test
+with a paired t statistic. The per-cell tests stay as they are. The p-value is
+calibrated rather than read from a t table, because the table is too optimistic when falls
+are rare: at 4 vs 0 falls in 120 pairs it gives 0.022, and the calibrated value is 0.027.
+
+| scenario (8 seeds, `stat` + escalation) | `sign` (default) | `t` |
+|---|---|---|
+| **no change** (any alarm is false) | 0.8% | 1.4% |
+| one cell 2% to 25% | 44.5% | 49.0% |
+| every cell +5 points | 45.0% | 53.7% |
+| every cell +10 points | 98.2% | 98.7% |
+
+From `python scripts/gate_power.py --seeds 4 8 --rho 0.5 --pooled-test t` (and `sign`),
+4000 simulated builds per row.
+
+The sign test's bound holds for any battery. The `t` bound assumes the two checkpoints
+disagree about equally often in every cell. Unequal cells matter little in practice: with
+half the cells never disagreeing and the rest disagreeing on half their seeds, the pooled
+test's false-alarm rate is 2.2% at its 2.5% level. It can exceed the level in extreme
+batteries: 3.5% when one cell disagrees on every seed and the other 14 never do. That is
+also the worst case we found for any mix of cells, at 32 to 360 pairs. It puts a whole
+build at up to 6.4% instead of 5%. Keep `sign` if you need the bound without that
+assumption.
+
 **Escalation (`--escalate-to`).** Eight seeds cannot tell a real one-cell regression from
 noise: even a clean sweep (0/8 to 8/8) has p = 0.0039, which no per-cell test across 15
 cells can call significant. So cells where the candidate fell more, but not
@@ -228,7 +252,7 @@ changes the exit code. `--no-upload` disables it.
 
 `action.yml` at the repo root is a composite action. Inputs: `robot`, `baseline`,
 `candidate`, `battery` (empty = the robot's battery), `budget` (default `smoke`),
-`decision` (default `stat`), `alpha` (default `0.05`), `escalate-to` (empty = the budget's
+`decision` (default `stat`), `pooled-test` (empty = `sign`), `alpha` (default `0.05`), `escalate-to` (empty = the budget's
 default), `tolerance`, `python-version`, plus `engine-ref`, `repo-token`, `api-key`,
 `project`, `out`. It installs the engine, runs the gate, appends the markdown summary to
 `$GITHUB_STEP_SUMMARY`, uploads `gate.json` as the `breakpoint-gate-report` artifact (even
