@@ -9,7 +9,6 @@ is actually bound before it, which catches this whole class statically and in
 milliseconds.
 """
 import ast
-import inspect
 from pathlib import Path
 
 import pytest

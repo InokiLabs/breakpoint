@@ -13,6 +13,7 @@ from pathlib import Path
 import yaml
 
 from breakpoint_mjx.config import ThetaDim, ThetaSpace
+from breakpoint_mjx.ratings import sha256_file
 
 REPO = Path(__file__).resolve().parents[2]
 REGIMES = ("near_nominal", "conservative", "broad")
@@ -178,14 +179,6 @@ def regime_space(space: ThetaSpace, regime: str) -> ThetaSpace:
                 hi = lo + 1e-6
         dims[n] = dataclasses.replace(d, bounds=(float(lo), float(hi)), nominal=float(nom))
     return ThetaSpace(dims=dims)
-
-
-def sha256_file(path: Path) -> str:
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
 
 
 def run_id(policy: str, regime: str, method: str, rep: int) -> str:

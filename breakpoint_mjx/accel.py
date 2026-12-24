@@ -35,21 +35,3 @@ def tune_for_gpu(flags=_FLAGS):
     return os.environ["XLA_FLAGS"]
 
 
-def mjx_model_opts(model, jacobian="dense"):
-    """Return ``model`` with the MJX jacobian option set, or unchanged if unavailable.
-
-    Kept separate from tune_for_gpu because it applies to an already-built model and
-    must not fire on a mujoco (non-MJX) model.
-    """
-    opt = getattr(model, "opt", None)
-    if opt is None or not hasattr(opt, "jacobian"):
-        return model
-    try:
-        import mujoco
-
-        value = getattr(mujoco.mjtJacobian, f"mjJAC_{jacobian.upper()}")
-        return model.replace(opt=opt.replace(jacobian=value))
-    except Exception:
-        # A model type that does not support .replace (plain mujoco.MjModel) or an
-        # unknown jacobian name: leave it exactly as it was rather than half-apply.
-        return model

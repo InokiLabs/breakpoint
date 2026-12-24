@@ -68,10 +68,6 @@ def discovery_curve(failure_mask, U_all, eps):
     return curve
 
 
-def mode_count(modes) -> int:
-    return len(set(modes))
-
-
 # ---------------------------------------------------------------------------- intervals
 def clopper_pearson(k: int, n: int, alpha: float = 0.05):
     """Two-sided exact (1 - alpha) interval for a binomial proportion."""

@@ -99,7 +99,6 @@ def main(argv=None):
     import jax
     import jax.numpy as jnp
 
-    from breakpoint_mjx.evaluator import make_evaluator
 
     target = get_target(args.target)
     env = target.load_env()

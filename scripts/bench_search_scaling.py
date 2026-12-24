@@ -240,7 +240,7 @@ def main():
               f"{r['best']:>8}{r['top20_mean']:>8}")
     print("=" * 78)
 
-    s, m, nov, f = rows[0], rows[1], rows[2], rows[3]
+    s, m, f = rows[0], rows[1], rows[3]
     print(f"\nEQUAL GPU CALLS ({s['gpu_calls']} batched evaluations each):")
     print(f"  work per call        : {s['evals']} -> {m['evals']} evals "
           f"({m['evals'] / max(s['evals'], 1):.0f}x)")

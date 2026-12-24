@@ -1,6 +1,5 @@
 """CPU tests for the learned failure surrogate (M1). Pure numpy, no jax."""
 import numpy as np
-import pytest
 
 from breakpoint_mjx.surrogate import Surrogate
 

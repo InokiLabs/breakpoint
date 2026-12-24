@@ -287,7 +287,6 @@ def odd_experiment(space, reps, n, seed0):
     import yaml
 
     p0 = OperationalDist.from_space(space)
-    names = space.names()
     stats = {"excluded": 0, "excluded_certified": 0, "excluded_labelled_out": 0,
              "included": 0, "included_certified": 0, "included_labelled_out": 0,
              "class_counts": {c: 0 for c in fr.CLASSES}}

@@ -5,7 +5,6 @@ injected seams. The synthetic world has a KNOWN answer -- only latency and pushe
 break the "policy" -- so the test can assert the coordinator actually finds it and
 moves budget toward the timing role, which is the whole claim of the design.
 """
-import os
 
 import numpy as np
 import pytest

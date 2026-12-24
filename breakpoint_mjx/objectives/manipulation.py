@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from breakpoint_mjx.failure import _downsample
 from breakpoint_mjx.objectives import Objective
 
 # Ordered, fixed set of manipulation failure modes for the MAP-Elites atlas behavior
@@ -244,12 +245,6 @@ def behavior_descriptor(one_traj, thresholds, horizon, sig=None):
     else:
         ttf_norm = 1.0
     return mode_index, ttf_norm
-
-
-def _downsample(x, n):
-    x = np.asarray(x)
-    idx = np.linspace(0, len(x) - 1, n).astype(int)
-    return x[idx]
 
 
 def rollout_signature(traj):
