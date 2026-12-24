@@ -13,7 +13,6 @@ from pathlib import Path
 import numpy as np
 
 from benchmark.analysis import metrics as M
-from benchmark.evaluation.setup import METHOD_LABELS
 
 
 def _load(dirpath: Path):

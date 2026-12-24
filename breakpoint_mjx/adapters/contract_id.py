@@ -54,7 +54,6 @@ import numpy as np
 
 from breakpoint_mjx.adapters.obs_spec import (
     JOINT_TERMS,
-    PolicyContract,
     build_contract,
     target_interface,
 )

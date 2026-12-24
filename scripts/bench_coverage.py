@@ -165,7 +165,6 @@ def run_one(space, cfg, family, K, seed):
     import jax
 
     from breakpoint_mjx.multi_search import multi_cmaes_search
-    from breakpoint_mjx.search import scores_from_trajectories
 
     L = Landscape(space, cfg, family, K, seed)
     rcfg = replace(cfg, seed=int(seed))
@@ -174,7 +173,7 @@ def run_one(space, cfg, family, K, seed):
 
     rng = np.random.default_rng(10_000 + seed)
     truth_lab = L.comp_of(rng.random((N_TRUTH, len(space.names()))))
-    lo, hi = np.array(space.lower()), np.array(space.upper())
+    lo = np.array(space.lower())
     audit_th = cov.uniform_audit_thetas(space, N_AUDIT, seed=seed)
     audit_sc = score_fn(audit_th)
     audit_lab = L.comp_of(normalized(space, audit_th))

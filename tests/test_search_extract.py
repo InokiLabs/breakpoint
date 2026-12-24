@@ -2,7 +2,6 @@
 from pathlib import Path
 
 import numpy as np
-import pytest
 
 from breakpoint_mjx.config import load_theta_space
 from breakpoint_mjx.search import _records, scores_from_trajectories

@@ -5,7 +5,6 @@ a synthetic evaluator (latency drives a fall; no physics), which is enough to ch
 budget accounting: every arm, including the directed CMA-ES arm, spends exactly B.
 """
 from dataclasses import replace
-from types import SimpleNamespace
 
 import numpy as np
 import pytest

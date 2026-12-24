@@ -13,7 +13,7 @@ so the registry can reference it without a circular-import hazard.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Callable, Optional
 
 # The per-class failure objective + summary hooks (T7). Imported before Target so the

@@ -1,7 +1,6 @@
 """Actuation-faithful BYO: the contract's PD gains land on the Go1 env's mj AND MJX models,
 the unhonored-mismatch gate, and the gap-check verdict. The env tests load the real
 Playground Go1 on CPU (no rollouts)."""
-from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np

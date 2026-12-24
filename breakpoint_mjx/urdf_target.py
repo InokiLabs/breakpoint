@@ -83,7 +83,6 @@ from pathlib import Path
 import numpy as np
 
 from breakpoint_mjx.config import ThetaDim, ThetaSpace
-from breakpoint_mjx.paths import config_path
 
 # ---------------------------------------------------------------------------- #
 # Constants / defaults
@@ -581,11 +580,9 @@ def _inject_world(mjcf_text, audit, *, floating_base, kp, kd, kp_error_rad, kp_e
     # contacts become frictionless, which is the right trade for a friction-sweep rig:
     # the floor is the surface being modelled, and a silently dead search axis is far
     # worse than idealised self-contact.
-    zeroed_geoms = 0
     for body in worldbody.iter("body"):
         for geom in body.iter("geom"):
             geom.set("friction", "0 0 0")
-            zeroed_geoms += 1
 
     injected_light = False
     if add_light and worldbody.find("light") is None:

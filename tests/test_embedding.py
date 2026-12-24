@@ -1,5 +1,4 @@
 """CPU tests for the cross-policy failure embedding (M4)."""
-import numpy as np
 
 from breakpoint_mjx.embedding import (
     cosine_similarity, nearest_runs, run_embedding, transfer_hot_regions,

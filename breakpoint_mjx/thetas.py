@@ -36,15 +36,6 @@ def split_named(space: ThetaSpace, thetas: jax.Array) -> dict[str, jax.Array]:
     return {name: thetas[:, i] for i, name in enumerate(space.names())}
 
 
-def model_constants(env) -> tuple[int, int]:
-    """Backward-compat shim for the Go1 (floor_geom_id, torso_body_id).
-
-    Prefer ``target.resolve_constants(env)``; this delegates to the go1 target so
-    older Colab cells keep working.
-    """
-    return _GO1.resolve_constants(env)
-
-
 def apply_thetas(target, space: ThetaSpace, base_model, thetas: jax.Array, consts):
     """Batch base_model across N theta rows via target.build_fields.
 

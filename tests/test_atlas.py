@@ -2,7 +2,6 @@
 
 Covers ttf binning bounds, transfer-weighted fitness, best-per-cell insertion, and
 grid coverage. No JAX/GPU: the map_elites_search loop is validated on Colab."""
-import numpy as np
 import pytest
 
 from breakpoint_mjx.atlas import _ttf_bin, _fitness, _insert

@@ -52,5 +52,3 @@ def config_path(rel) -> Path:
     return configs_dir() / p
 
 
-def search_config_path() -> Path:
-    return config_path("search.yaml")
