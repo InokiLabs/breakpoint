@@ -1,6 +1,6 @@
 """False-alarm rate and power of the CI gate's two decision rules, by simulation.
 
-    python scripts/gate_power.py [--trials 4000] [--out docs/gate_power.json]
+    python scripts/gate_power.py [--trials 4000] [--pooled-test t] [--out docs/gate_power.json]
 
 No simulator: each (cell, seed) outcome is drawn from a model of two checkpoints run on
 the same seeds. A seed has a latent difficulty shared by both checkpoints (correlation
@@ -71,17 +71,17 @@ def rule_regressed(base, cand) -> bool:
     return bool(np.any(passed_b & ~passed_c & (fc > fb)))
 
 
-def stat_regressed(base, cand, alpha=0.05) -> bool:
+def stat_regressed(base, cand, alpha=0.05, pooled_test="sign") -> bool:
     pairs = []
     for i in range(base.shape[0]):
         b, c = base[i].tolist(), cand[i].tolist()
         pairs.append((str(i), {"falls": sum(b), "n": len(b), "outcomes": b},
                       {"falls": sum(c), "n": len(c), "outcomes": c}))
-    return gate_stats.decide(pairs, alpha=alpha)["regressed"]
+    return gate_stats.decide(pairs, alpha=alpha, pooled_test=pooled_test)["regressed"]
 
 
 def escalate_regressed(rng, p_base, p_cand, base, cand, rho, escalate_to,
-                       alpha=0.05) -> bool:
+                       alpha=0.05, pooled_test="sign") -> bool:
     """stat with escalation: suspect cells re-run on ``escalate_to`` fresh seeds."""
     def pairs_of(b, c, ids):
         return [(str(i), {"falls": int(b[k].sum()), "n": b.shape[1],
@@ -95,7 +95,7 @@ def escalate_regressed(rng, p_base, p_cand, base, cand, rho, escalate_to,
         return pairs_of(b2, c2, idx)
 
     return gate_stats.two_stage(pairs_of(base, cand, range(base.shape[0])), stage2,
-                                alpha=alpha)["regressed"]
+                                alpha=alpha, pooled_test=pooled_test)["regressed"]
 
 
 def scenarios():
@@ -117,6 +117,7 @@ def main(argv=None):
     ap.add_argument("--rho", type=float, nargs="+", default=[0.0, 0.5])
     ap.add_argument("--escalate-to", type=int, default=32,
                     help="fresh seeds per suspect cell for the 'stat+esc' column")
+    ap.add_argument("--pooled-test", default="sign", choices=gate_stats.POOLED_TESTS)
     ap.add_argument("--out", default=None)
     args = ap.parse_args(argv)
 
@@ -129,9 +130,10 @@ def main(argv=None):
                 for _ in range(args.trials):
                     b, c = draw(rng, BASE_P, p_cand, n, rho)
                     r += rule_regressed(b, c)
-                    s += stat_regressed(b, c)
+                    s += stat_regressed(b, c, pooled_test=args.pooled_test)
                     e += escalate_regressed(rng, BASE_P, p_cand, b, c, rho,
-                                            args.escalate_to)
+                                            args.escalate_to,
+                                            pooled_test=args.pooled_test)
                 t = args.trials
                 rows.append({"scenario": name, "seeds": n, "rho": rho,
                              "rule": r / t, "stat": s / t, "stat_escalated": e / t,

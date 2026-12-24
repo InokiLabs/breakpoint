@@ -181,3 +181,87 @@ def test_two_stage_skips_stage2_when_nothing_is_suspect():
     res = S.two_stage([("a", _cell([0] * 8), _cell([0] * 8))],
                       lambda ids: called.append(ids) or [])
     assert called == [] and res["stage2"] is None and res["regressed"] is False
+
+
+# ---------------------------------------------------------------- pooled paired t
+
+
+def test_paired_t_orders_results_exactly_like_the_paired_t_statistic():
+    n = 24
+    res = [(u, d) for u in range(n + 1) for d in range(n + 1 - u) if u > d and (u, d) != (n, 0)]
+
+    def t(u, d):
+        m = (u - d) / n
+        return m / math.sqrt(((u + d) / n - m * m) / (n - 1))
+
+    res.sort(key=lambda r: t(*r))
+    ps = [S.paired_t_p(u, d, n) for u, d in res]
+    assert all(a >= b - 1e-12 for a, b in itertools.pairwise(ps))
+
+
+@pytest.mark.parametrize("n", [8, 24, 60])
+def test_paired_t_false_alarms_stay_within_the_level(n):
+    """Exact enumeration under the null, for discordance rates between the grid's points."""
+    p = {(u, d): S.paired_t_p(u, d, n) for u in range(n + 1) for d in range(n + 1 - u)}
+    for level in (0.05, 0.025, 0.0125):
+        reject = [r for r, x in p.items() if x < level]
+        for i in range(1, 60):
+            q = i / 60
+            size = sum(math.comb(n, u + d) * math.comb(u + d, u) * (q / 2) ** (u + d)
+                       * (1 - q) ** (n - u - d) for u, d in reject)
+            assert size <= level * 1.001
+
+
+def test_paired_t_worst_case_over_uneven_batteries_is_what_the_docs_say():
+    """Any mix of cells is a mix of fixed discordant counts m, so the worst m bounds it."""
+    n = 60
+    for level, documented in ((0.025, 0.0353), (0.0125, 0.0196)):
+        worst = max(sum(math.comb(m, u) for u in range(m + 1)
+                        if S.paired_t_p(u, m - u, n) < level) / 2 ** m for m in range(1, n + 1))
+        assert level < worst <= documented
+
+
+def test_paired_t_known_cases():
+    assert S.paired_t_p(0, 0, 120) == 1.0
+    assert S.paired_t_p(3, 5, 120) == 1.0
+    # a raw t table calls 4 vs 0 significant at 0.025 (p = 0.022); the exact p does not
+    assert S.paired_t_p(4, 0, 120) > 0.025
+    assert S.paired_t_p(5, 0, 120) < 0.025 < S.sign_test_p(5, 0)
+    with pytest.raises(ValueError):
+        S.paired_t_p(-1, 0, 8)
+    with pytest.raises(ValueError):
+        S.paired_t_p(5, 4, 8)
+
+
+def test_pooled_t_is_opt_in_and_leaves_the_cell_tests_alone():
+    pairs = [(f"c{i}", _cell([0] * 8), _cell([int(i < 5)] + [0] * 7)) for i in range(15)]
+    sign, t = S.decide(pairs), S.decide(pairs, pooled_test="t")
+    assert sign["regressed"] is False and t["regressed"] is True
+    assert sign["cells"] == t["cells"]
+    assert "paired t" in t["method"] and "paired t" not in sign["method"]
+    assert (sign["min_up_pooled"], t["min_up_pooled"]) == (6, 5)
+    assert sign["min_up_per_cell"] == t["min_up_per_cell"]
+    assert S.two_stage(pairs, lambda ids: [], pooled_test="t")["stage1"]["method"] == t["method"]
+    with pytest.raises(ValueError):
+        S.decide(pairs, pooled_test="z")
+
+
+def test_pooled_t_falls_back_to_fisher_without_pairing():
+    pairs = [("c", {"falls": 0, "n": 8}, {"falls": 8, "n": 8})]
+    assert S.decide(pairs, pooled_test="t") == S.decide(pairs)
+
+
+def test_pooled_t_two_stage_false_alarm_rate_is_controlled_under_the_null():
+    import random
+
+    rng = random.Random(2)
+    rates, trials, alarms = [0.0, 0.02, 0.1, 0.2, 0.4] * 3, 1500, 0
+
+    def cell(p, n):
+        return _cell([int(rng.random() < p) for _ in range(n)])
+
+    for _ in range(trials):
+        s1 = [(str(i), cell(p, 8), cell(p, 8)) for i, p in enumerate(rates)]
+        alarms += S.two_stage(s1, lambda ids: [(i, cell(rates[int(i)], 32), cell(rates[int(i)], 32))
+                                               for i in ids], pooled_test="t")["regressed"]
+    assert alarms / trials <= 0.05

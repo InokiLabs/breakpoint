@@ -22,6 +22,10 @@ significantly are re-run, alone, on fresh seeds and decided again. Each stage ge
 and stage 2 sees only new seeds, so the false-alarm bound still holds
 (gate_stats.two_stage). scripts/gate_power.py measures what this buys.
 
+``--pooled-test t`` makes the pooled test a paired t with a calibrated p-value: it catches
+somewhat more regressions on the same seeds, but false alarms can exceed ``--alpha`` when
+the checkpoints disagree far more in some cells than others (docs/ci-gate.md).
+
 ``--decision rule`` keeps the original pass-rule comparison (a cell regresses when the
 baseline passed it, the candidate failed it, and the fall rate rose by more than
 ``--tolerance``). It is simple to explain but raises frequent false alarms on noisy
@@ -150,7 +154,7 @@ def _rule_status(bc, c, delta, tolerance) -> str:
 
 def compare_cells(baseline: list, candidate: list, tolerance: float = 0.0,
                   decision: str = "stat", alpha: float = gate_stats.DEFAULT_ALPHA,
-                  run_stage2=None) -> dict:
+                  run_stage2=None, pooled_test: str = "sign") -> dict:
     """Compare the two runs cell by cell and decide the gate.
 
     Every row carries both the statistical result (discordant counts, p, Holm p) and the
@@ -173,11 +177,13 @@ def compare_cells(baseline: list, candidate: list, tolerance: float = 0.0,
             raise ValueError(f"cell {c['id']!r} missing from the baseline run")
         pairs.append((c["id"], bc, c))
     if decision == "stat" and run_stage2 is not None:
-        two = gate_stats.two_stage(pairs, run_stage2, alpha=alpha, tolerance=tolerance)
+        two = gate_stats.two_stage(pairs, run_stage2, alpha=alpha, tolerance=tolerance,
+                                   pooled_test=pooled_test)
         stat, stage2 = two["stage1"], two["stage2"]
     else:
         two = None
-        stat, stage2 = gate_stats.decide(pairs, alpha=alpha, tolerance=tolerance), None
+        stat, stage2 = gate_stats.decide(pairs, alpha=alpha, tolerance=tolerance,
+                                         pooled_test=pooled_test), None
     s2 = {t["id"]: t for t in (stage2["cells"] if stage2 else [])}
 
     rows = []
@@ -477,7 +483,7 @@ def make_sim_evaluator(robot: str, bat, opts=None, log=print):
 def run_gate(*, robot, baseline, candidate, battery=None, budget="standard",
              tolerance=0.0, decision="stat", alpha=gate_stats.DEFAULT_ALPHA,
              escalate_to=None, evaluate_fn=None, backend=None, opts=None,
-             candidate_name=None, baseline_name=None, log=print):
+             candidate_name=None, baseline_name=None, log=print, pooled_test="sign"):
     """Evaluate both checkpoints on the same cells/seeds; return (report, comparison,
     markdown). ``evaluate_fn(spec, cells, seeds, horizon) -> {cell_id: falls | [0/1]}``
     is injected in tests; the default builds the simulator evaluator."""
@@ -489,6 +495,8 @@ def run_gate(*, robot, baseline, candidate, battery=None, budget="standard",
         raise ValueError("--alpha must be in (0, 1)")
     if decision not in DECISIONS:
         raise ValueError(f"--decision must be one of {DECISIONS}")
+    if pooled_test not in gate_stats.POOLED_TESTS:
+        raise ValueError(f"--pooled-test must be one of {gate_stats.POOLED_TESTS}")
     if budget not in BUDGETS:
         raise ValueError(f"unknown budget {budget!r}; choose from {sorted(BUDGETS)}")
     if escalate_to is None:
@@ -531,7 +539,8 @@ def run_gate(*, robot, baseline, candidate, battery=None, budget="standard",
     cand_cells = run_one(candidate)
     comparison = compare_cells(
         base_cells, cand_cells, tolerance, decision, alpha,
-        run_stage2=run_stage2 if (decision == "stat" and esc_seeds) else None)
+        run_stage2=run_stage2 if (decision == "stat" and esc_seeds) else None,
+        pooled_test=pooled_test)
     b_nom = next((c for c in base_cells if c["id"] == "nominal"), None)
     if b_nom is not None and not b_nom["passed"]:
         notes.append("the BASELINE fails the nominal cell; check it with "
@@ -580,6 +589,11 @@ def add_args(ap):
                          "rule: the original pass-rule comparison, no significance test")
     ap.add_argument("--alpha", type=float, default=gate_stats.DEFAULT_ALPHA,
                     help="false-alarm budget for --decision stat (default 0.05)")
+    ap.add_argument("--pooled-test", default="sign", choices=gate_stats.POOLED_TESTS,
+                    help="battery-wide test for --decision stat. sign (default): exact sign "
+                         "test; t: paired t with a calibrated p-value, more sensitive on "
+                         "the same seeds, but false alarms can slightly exceed --alpha on "
+                         "very uneven batteries")
     ap.add_argument("--escalate-to", type=int, default=None,
                     help="re-run cells where the candidate fell more, but not significantly, "
                          "on this many fresh seeds (default: 32 for standard, 0 = off for "
@@ -620,6 +634,7 @@ def gate(args, evaluate_fn=None, backend=None, environ=None, opener=None) -> int
             decision=getattr(args, "decision", "stat"),
             alpha=getattr(args, "alpha", gate_stats.DEFAULT_ALPHA),
             escalate_to=getattr(args, "escalate_to", None),
+            pooled_test=getattr(args, "pooled_test", "sign"),
             evaluate_fn=evaluate_fn, backend=backend, opts=_adapter_opts(args),
             candidate_name=args.candidate_name, baseline_name=args.baseline_name)
     except (FileNotFoundError, ValueError, KeyError) as e:   # BatteryError is a ValueError

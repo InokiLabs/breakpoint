@@ -508,3 +508,29 @@ def test_escalated_cell_is_attributed_on_fresh_seed_evidence(ckpts):
     assert report["gate"]["regressed"] is True
     assert row(comp, "nominal")["status"] == "cleared on more seeds"
     assert "nominal" not in report["gate"]["new_failing_cells"]
+
+
+def test_pooled_test_option_reaches_the_verdict_and_the_report(ckpts):
+    from breakpoint_mjx.cli import build_parser
+
+    b, c = ckpts
+    table = {"cand.pkl": {cid: 1 for cid in CELL_IDS[:5]}}     # 5 vs 0 across the battery
+    sign, _, _ = run(b, c, table, escalate_to=0)
+    t, _, md = run(b, c, table, escalate_to=0, pooled_test="t")
+    assert sign["gate"]["regressed"] is False and t["gate"]["regressed"] is True
+    assert "paired t" in t["gate"]["method"] and "paired t" in md
+    assert not G.ratings.validate_report(t)
+    with pytest.raises(ValueError):
+        run(b, c, table, pooled_test="z")
+    base = ["gate", "--baseline", "a.pkl", "--candidate", "b.pkl"]
+    assert build_parser().parse_args(base).pooled_test == "sign"
+    assert build_parser().parse_args(base + ["--pooled-test", "t"]).pooled_test == "t"
+
+
+def test_gate_command_uses_the_pooled_test_flag(ckpts, tmp_path):
+    b, c = ckpts
+    ev = mock_eval({"cand.pkl": {cid: 1 for cid in CELL_IDS[:5]}})
+    args = {"no_upload": True, "escalate_to": 0}
+    assert G.gate(_args(b, c, tmp_path / "s.json", **args), evaluate_fn=ev, backend="mjx-cpu") == 0
+    assert G.gate(_args(b, c, tmp_path / "t.json", pooled_test="t", **args), evaluate_fn=ev,
+                  backend="mjx-cpu") == 1
