@@ -602,6 +602,332 @@ def test_from_onnx_norm_conflict_with_explicit_obs_spec_raises(tmp_path):
 
 
 # --------------------------------------------------------------------------- #
+# from_onnx: swish/SiLU MLPs as tf2onnx exports them from brax SAC/PPO, i.e.
+# Sub, Mul, (Gemm, Sigmoid, Mul)*, Gemm, Split, Tanh -- and near misses that must raise
+# --------------------------------------------------------------------------- #
+class _BraxGraph:
+    """A small brax-style export. Tests edit ``nodes`` / ``inits`` to build near misses."""
+
+    IN, H, ACT = 4, 5, 3
+
+    def __init__(self, *, split_attrs=None, split_inputs=(), head_dim=None):
+        from onnx import helper
+
+        rng = np.random.default_rng(11)
+        dims = [self.IN, self.H, self.H, head_dim or 2 * self.ACT]
+        self.mean = rng.standard_normal(self.IN).astype(np.float32)
+        self.recip = (np.abs(rng.standard_normal(self.IN)) + 0.5).astype(np.float32)
+        self.inits = {"mean": self.mean, "recip": self.recip}
+        self.layers = []
+        for i, (din, dout) in enumerate(zip(dims[:-1], dims[1:])):
+            W = rng.standard_normal((din, dout)).astype(np.float32)  # flax (in, out)
+            b = rng.standard_normal(dout).astype(np.float32)
+            self.inits[f"W{i}"], self.inits[f"b{i}"] = W, b
+            self.layers.append((W, b))
+        node = helper.make_node
+        self.nodes = {
+            "sub": node("Sub", ["obs", "mean"], ["centered"]),
+            "norm": node("Mul", ["centered", "recip"], ["x"]),
+            "gemm0": node("Gemm", ["x", "W0", "b0"], ["h0"]),
+            "sig0": node("Sigmoid", ["h0"], ["s0"]),
+            "mul0": node("Mul", ["h0", "s0"], ["a0"]),
+            "gemm1": node("Gemm", ["a0", "W1", "b1"], ["h1"]),
+            "sig1": node("Sigmoid", ["h1"], ["s1"]),
+            "mul1": node("Mul", ["s1", "h1"], ["a1"]),  # operands may come either way round
+            "gemm2": node("Gemm", ["a1", "W2", "b2"], ["head"]),
+            "split": node("Split", ["head", *split_inputs], ["loc", "log_std"],
+                          **({"axis": -1} if split_attrs is None else split_attrs)),
+            "tanh": node("Tanh", ["loc"], ["act"]),
+        }
+        self.outputs = {"act": self.ACT}
+
+    def save(self, tmp_path):
+        import onnx
+        from onnx import TensorProto, helper, numpy_helper
+
+        def info(name, dim):
+            return helper.make_tensor_value_info(name, TensorProto.FLOAT, [1, dim])
+
+        graph = helper.make_graph(
+            list(self.nodes.values()), "brax", [info("obs", self.IN)],
+            [info(k, d) for k, d in self.outputs.items()],
+            initializer=[numpy_helper.from_array(v, k) for k, v in self.inits.items()])
+        path = tmp_path / "brax.onnx"
+        onnx.save(helper.make_model(graph), str(path))
+        return str(path)
+
+    def expected(self, x):
+        h = (x - self.mean) * self.recip
+        for i, (W, b) in enumerate(self.layers):
+            h = h @ W + b
+            if i < len(self.layers) - 1:
+                h = h * (1.0 / (1.0 + np.exp(-h)))
+        return np.tanh(h[: self.ACT])
+
+
+def test_from_onnx_brax_silu_gaussian_policy(tmp_path):
+    pytest.importorskip("onnx")
+    from breakpoint_mjx.adapters import from_onnx
+
+    g = _BraxGraph()
+    pol = from_onnx(g.save(tmp_path))
+    assert pol.activation == "silu"
+    assert pol.action_size == g.ACT
+    assert pol.out_transform.squash == "tanh" and pol.out_transform.mean_dim == g.ACT
+    np.testing.assert_allclose(pol.obs_spec.mean, g.mean, rtol=1e-6)
+    np.testing.assert_allclose(pol.obs_spec.std, 1.0 / g.recip, rtol=1e-6)
+    for x in np.random.default_rng(12).standard_normal((20, g.IN)):
+        np.testing.assert_allclose(pol.act_np({"state": x}), g.expected(x), atol=1e-6)
+
+
+def test_from_onnx_silu_without_norm_or_gaussian_head(tmp_path):
+    pytest.importorskip("onnx")
+    from onnx import helper
+    from breakpoint_mjx.adapters import from_onnx
+
+    inits, ((W0, b0), (W1, b1)) = _gemm_layers(np.random.default_rng(13), [4, 5, 3])
+    nodes = [
+        helper.make_node("Gemm", ["obs", "W0", "b0"], ["h0"], transB=1),
+        helper.make_node("Sigmoid", ["h0"], ["s0"]),
+        helper.make_node("Mul", ["h0", "s0"], ["a0"]),
+        helper.make_node("Gemm", ["a0", "W1", "b1"], ["act"], transB=1),
+    ]
+    pol = from_onnx(_save_onnx(tmp_path, inits, nodes, 4, 3))
+    assert pol.activation == "silu" and pol.out_transform is None
+    x = np.array([0.3, -1.2, 0.7, 2.0])
+    h = x @ W0.T + b0
+    np.testing.assert_allclose(
+        pol.act_np({"state": x}), (h / (1 + np.exp(-h))) @ W1.T + b1, atol=1e-6)
+
+
+def test_from_onnx_silu_matmul_add_layers(tmp_path):
+    pytest.importorskip("onnx")
+    from onnx import helper
+    from breakpoint_mjx.adapters import from_onnx
+
+    g = _BraxGraph()
+    nodes = {}
+    for name, n in g.nodes.items():
+        if n.op_type == "Gemm":
+            x, w, b = n.input
+            nodes[name] = helper.make_node("MatMul", [x, w], [name + "_mm"])
+            nodes[name + "_add"] = helper.make_node("Add", [name + "_mm", b], [n.output[0]])
+        else:
+            nodes[name] = n
+    g.nodes = nodes
+    x = np.array([0.3, -1.2, 0.7, 2.0])
+    np.testing.assert_allclose(
+        from_onnx(g.save(tmp_path)).act_np({"state": x}), g.expected(x), atol=1e-6)
+
+
+@pytest.mark.parametrize("attrs, sizes", [
+    ({"axis": 1}, None),                      # last axis of the (1, n) head
+    ({"axis": -1, "num_outputs": 2}, None),   # opset 18+
+    ({"axis": -1, "split": [3, 3]}, None),    # opset < 13: sizes as an attribute
+    ({"axis": -1}, [3, 3]),                   # opset 13+: sizes as an input
+])
+def test_from_onnx_gaussian_head_split_spellings(tmp_path, attrs, sizes):
+    pytest.importorskip("onnx")
+    from breakpoint_mjx.adapters import from_onnx
+
+    g = _BraxGraph(split_attrs=attrs, split_inputs=("sizes",) if sizes else ())
+    if sizes:
+        g.inits["sizes"] = np.array(sizes, dtype=np.int64)
+    x = np.array([0.3, -1.2, 0.7, 2.0])
+    np.testing.assert_allclose(
+        from_onnx(g.save(tmp_path)).act_np({"state": x}), g.expected(x), atol=1e-6)
+
+
+def test_from_onnx_gaussian_head_merges_action_scale_and_checks_mean_dim(tmp_path):
+    pytest.importorskip("onnx")
+    from breakpoint_mjx.adapters import from_onnx
+
+    g = _BraxGraph()
+    path = g.save(tmp_path)
+    x = np.array([0.3, -1.2, 0.7, 2.0])
+    pol = from_onnx(path, out_transform=OutputTransform(scale=0.5, mean_dim=g.ACT))
+    np.testing.assert_allclose(pol.act_np({"state": x}), 0.5 * g.expected(x), atol=1e-6)
+    with pytest.raises(ValueError, match="mean_dim"):
+        from_onnx(path, out_transform=OutputTransform(mean_dim=2))
+
+
+# Each near miss changes one thing about a graph that imports, so what raises is that thing.
+def _sigmoid_times_other_layer(g, node):
+    g.nodes["mul1"] = node("Mul", ["s1", "h0"], ["a1"])
+
+
+def _sigmoid_times_itself(g, node):
+    g.nodes["mul1"] = node("Mul", ["s1", "s1"], ["a1"])
+
+
+def _sigmoid_times_constant(g, node):
+    g.inits["c"] = np.full(g.H, 2.0, dtype=np.float32)
+    g.nodes["mul1"] = node("Mul", ["s1", "c"], ["a1"])
+
+
+def _sigmoid_also_used_elsewhere(g, node):
+    g.nodes["gemm2"] = node("Gemm", ["s1", "W2", "b2"], ["head"])
+
+
+def _sigmoid_is_also_an_output(g, node):
+    g.outputs["s1"] = g.H
+
+
+def _silu_bypassed(g, node):
+    g.nodes["gemm1"] = node("Gemm", ["h0", "W1", "b1"], ["h1"])
+
+
+def _one_layer_has_no_activation(g, node):
+    del g.nodes["sig1"], g.nodes["mul1"]
+    g.nodes["gemm2"] = node("Gemm", ["h1", "W2", "b2"], ["head"])
+
+
+def _mixed_activations(g, node):
+    del g.nodes["sig1"]
+    g.nodes["mul1"] = node("Relu", ["h1"], ["a1"])
+
+
+def _silu_on_the_action(g, node):
+    del g.nodes["split"]
+    g.nodes["tanh"] = node("Sigmoid", ["head"], ["s2"])
+    g.nodes["last"] = node("Mul", ["head", "s2"], ["act"])
+    g.outputs = {"act": 2 * g.ACT}
+
+
+def _mul_without_sub(g, node):
+    del g.nodes["sub"]
+    g.nodes["norm"] = node("Mul", ["obs", "recip"], ["x"])
+
+
+def _mul_before_sub(g, node):
+    g.nodes["sub"] = node("Mul", ["obs", "recip"], ["centered"])
+    g.nodes["norm"] = node("Sub", ["centered", "mean"], ["x"])
+
+
+def _mul_not_on_the_sub_output(g, node):
+    g.nodes["norm"] = node("Mul", ["obs", "recip"], ["x"])
+
+
+def _mul_by_zero(g, node):
+    g.inits["recip"] = np.array([1, 0, 1, 1], dtype=np.float32)
+
+
+def _mul_and_div(g, node):
+    g.nodes["norm"] = node("Mul", ["centered", "recip"], ["scaled"])
+    nodes = list(g.nodes.items())
+    nodes.insert(2, ("div", node("Div", ["scaled", "recip"], ["x"])))
+    g.nodes = dict(nodes)
+
+
+def _two_muls(g, node):
+    g.nodes["norm"] = node("Mul", ["centered", "recip"], ["scaled"])
+    nodes = list(g.nodes.items())
+    nodes.insert(2, ("again", node("Mul", ["scaled", "recip"], ["x"])))
+    g.nodes = dict(nodes)
+
+
+def _tanh_on_the_std_half(g, node):
+    g.nodes["tanh"] = node("Tanh", ["log_std"], ["act"])
+
+
+def _std_half_is_also_an_output(g, node):
+    g.outputs["log_std"] = g.ACT
+
+
+def _std_half_is_also_used(g, node):
+    g.nodes["extra"] = node("Tanh", ["log_std"], ["act2"])
+    g.outputs["act2"] = g.ACT
+
+
+def _split_without_tanh(g, node):
+    del g.nodes["tanh"]
+    g.outputs = {"loc": g.ACT}
+
+
+def _split_on_default_axis(g, node):
+    g.nodes["split"] = node("Split", ["head"], ["loc", "log_std"])  # ONNX default: axis 0
+
+
+def _split_in_three(g, node):
+    g.nodes["split"] = node("Split", ["head"], ["loc", "log_std", "rest"], axis=-1)
+
+
+def _split_uneven(g, node):
+    g.nodes["split"] = node("Split", ["head"], ["loc", "log_std"], axis=-1, split=[2, 4])
+
+
+def _split_sizes_not_constant(g, node):
+    g.nodes["split"] = node("Split", ["head", "sizes"], ["loc", "log_std"], axis=-1)
+
+
+def _split_of_a_hidden_layer(g, node):
+    g.nodes["split"] = node("Split", ["h1"], ["loc", "log_std"], axis=-1)
+
+
+def _tanh_hidden_layers_then_identity(g, node):
+    # an Identity after the squash hides that the last Tanh is the output's, not a hidden one
+    for i in (0, 1):
+        del g.nodes[f"sig{i}"]
+        g.nodes[f"mul{i}"] = node("Tanh", [f"h{i}"], [f"a{i}"])
+    g.nodes["tanh"] = node("Tanh", ["loc"], ["squashed"])
+    g.nodes["out"] = node("Identity", ["squashed"], ["act"])
+
+
+def _tanh_hidden_layers_then_identity_no_split(g, node):
+    _tanh_hidden_layers_then_identity(g, node)
+    del g.nodes["split"]
+    g.nodes["tanh"] = node("Tanh", ["head"], ["squashed"])
+    g.outputs = {"act": 2 * g.ACT}
+
+
+@pytest.mark.parametrize("edit, match", [
+    (_sigmoid_times_other_layer, "unknown hidden activation"),
+    (_sigmoid_times_itself, "unknown hidden activation"),
+    (_sigmoid_times_constant, "unknown hidden activation"),
+    (_sigmoid_also_used_elsewhere, "unknown hidden activation"),
+    (_sigmoid_is_also_an_output, "unsupported ONNX op 'Mul'"),
+    (_silu_bypassed, "single chain"),
+    (_one_layer_has_no_activation, "layer order"),
+    (_mixed_activations, "multiple distinct hidden activations"),
+    (_silu_on_the_action, "trailing activation"),
+    (_mul_without_sub, "leading Mul"),
+    (_mul_before_sub, "leading Mul"),
+    (_mul_not_on_the_sub_output, "leading Mul"),
+    (_mul_by_zero, "positive"),
+    (_mul_and_div, "ambiguous obs normalization"),
+    (_two_muls, "leading Mul|ambiguous obs normalization"),
+    (_tanh_on_the_std_half, "Split"),
+    (_std_half_is_also_an_output, "Split"),
+    (_std_half_is_also_used, "Split"),
+    (_split_without_tanh, "Split"),
+    (_split_on_default_axis, "Split"),
+    (_split_in_three, "Split"),
+    (_split_uneven, "Split"),
+    (_split_sizes_not_constant, "Split"),
+    (_split_of_a_hidden_layer, "single chain"),
+    (_tanh_hidden_layers_then_identity, "Split"),
+    (_tanh_hidden_layers_then_identity_no_split, "layer order"),
+], ids=lambda v: v.__name__.strip("_") if callable(v) else "")
+def test_from_onnx_brax_near_miss_raises(tmp_path, edit, match):
+    pytest.importorskip("onnx")
+    from onnx import helper
+    from breakpoint_mjx.adapters import from_onnx
+
+    g = _BraxGraph()
+    edit(g, helper.make_node)
+    with pytest.raises(ValueError, match=match):
+        from_onnx(g.save(tmp_path))
+
+
+def test_from_onnx_odd_gaussian_head_raises(tmp_path):
+    pytest.importorskip("onnx")
+    from breakpoint_mjx.adapters import from_onnx
+
+    with pytest.raises(ValueError, match="Split"):
+        from_onnx(_BraxGraph(head_dim=7).save(tmp_path))
+
+
+# --------------------------------------------------------------------------- #
 # Contracts (obs_spec.PolicyContract), brax import, spec parsing, config importers
 # --------------------------------------------------------------------------- #
 from pathlib import Path  # noqa: E402

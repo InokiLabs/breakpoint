@@ -160,6 +160,11 @@ not know can read raw channels with `{term: name, start: i, dim: n}`.
   `dof_damping`). `kp_scale` works and scales the honored gains.
 * MLP, history-stacked MLP, and LSTM/GRU recurrent actors (RSL-RL `ActorCriticRecurrent`).
   Vision (CNN/transformer/VLA) policies are out.
+* ONNX files are read, not executed: MLPs with ReLU, tanh, ELU or SiLU/swish hidden layers
+  (SiLU as the `Sigmoid` + `Mul` pair exporters write). A leading `Sub` then `Div`, or `Sub`
+  then `Mul` by 1/std, becomes the obs normalization; a final `Split` in two halves then
+  `Tanh` (brax SAC/PPO's `[mean, log_std]` head) keeps the mean. Any other op, or a SiLU graph
+  that is not one plain chain of layers, is refused with the reason.
 
 ## The policy's own PD gains: `actuation:`
 

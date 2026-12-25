@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import dataclasses
 import os
+import re
 import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -169,6 +170,110 @@ def _init_array(inits, name, node):
     return np.asarray(inits[name])
 
 
+def _silu_mul(nodes, sigmoid, output_names):
+    """The index of the ``Mul`` that makes ``sigmoid`` a SiLU (``x * sigmoid(x)``), or None.
+
+    Exporters without a Swish op write it as ``Sigmoid`` + ``Mul``. It is a SiLU only when the
+    Mul's operands are exactly the Sigmoid's input and output, and nothing else reads the
+    Sigmoid.
+    """
+    x, gate = sigmoid.input[0], sigmoid.output[0]
+    readers = [j for j, n in enumerate(nodes) if gate in n.input]
+    if len(readers) != 1 or gate in output_names:
+        return None
+    mul = nodes[readers[0]]
+    if mul.op_type == "Mul" and sorted(mul.input) == sorted([x, gate]):
+        return readers[0]
+    return None
+
+
+def _gaussian_mean_dim(node, head_dim, nodes, inits, obs_rank, output_names):
+    """The mean width of a ``[mean, log_std]`` head cut by ``Split``, or raise.
+
+    Only an even two-way split of the last axis whose second half is discarded is a Gaussian
+    head read at its mean.
+    """
+    def bad(why):
+        return ValueError(
+            f"ONNX Split node {node.name or node.op_type!r} is not an unambiguous "
+            f"[mean, log_std] action head: {why}. Import via the params: path with "
+            f"hand-extracted weights and --mean-dim, or preprocess the graph."
+        )
+
+    attrs = {a.name: a for a in node.attribute}
+    axis = attrs["axis"].i if "axis" in attrs else 0  # ONNX's default is axis 0
+    if axis != -1 and axis != obs_rank - 1:
+        raise bad(f"it splits axis {axis}, not the last axis")
+    if len(node.output) != 2:
+        raise bad(f"it has {len(node.output)} outputs, not 2")
+    if head_dim is None or head_dim % 2:
+        raise bad(f"its input is not an even-width layer output (width {head_dim})")
+    half = head_dim // 2
+    sizes = [half, half]  # no explicit sizes means equal parts
+    if len(node.input) > 1 and node.input[1]:
+        if node.input[1] not in inits:
+            raise bad("its sizes are not constant")
+        sizes = [int(v) for v in np.asarray(inits[node.input[1]]).reshape(-1)]
+    elif "split" in attrs:
+        sizes = [int(v) for v in attrs["split"].ints]
+    if sizes != [half, half]:
+        raise bad(f"its sizes {sizes} are not two halves of {head_dim}")
+    mean, std = node.output
+    if std and (std in output_names or any(std in n.input for n in nodes)):
+        raise bad("its second half is used")
+    if not any(n.op_type == "Tanh" and mean in n.input and n.output[0] in output_names
+               for n in nodes):
+        raise bad("its first half does not feed a Tanh that is the graph output")
+    return half
+
+
+# The node order an MLP forward can have, one letter per step of ``_check_onnx_chain``.
+_ONNX_CHAIN_CODE = {"Sub": "s", "Div": "d", "Mul": "d", "Gemm": "L", "MatMul": "M",
+                    "Add": "b", "Split": "p", "Relu": "a", "Tanh": "a", "Elu": "a",
+                    "Sigmoid": "a"}
+_ONNX_CHAIN = re.compile(r"(sd?|d)?((L|Mb?)a)*(L|Mb?)p?a?")
+
+
+def _check_onnx_chain(graph, nodes, inits, n_layers, n_hidden_acts):
+    """Raise unless the graph is one path ``obs -> [norm] -> (layer, act)* -> layer -> action``.
+
+    ``from_onnx`` reads nodes in file order. This follows the tensors instead, so a skip
+    connection, a side branch or a layer with no activation cannot be read as a plain MLP.
+    """
+    def bad(why):
+        return ValueError(
+            f"ONNX graph is not a single chain of MLP layers: {why}. Import via the params: "
+            f"path with hand-extracted weights, or preprocess the graph."
+        )
+
+    inputs = [i.name for i in graph.input if i.name not in inits]
+    outputs = [o.name for o in graph.output]
+    if len(inputs) != 1 or len(outputs) != 1:
+        raise bad(f"it has inputs {inputs} and outputs {outputs}, expected one of each")
+    cur, code, visited = inputs[0], "", 0
+    while cur != outputs[0]:
+        readers = [n for n in nodes if cur in n.input]
+        if len(readers) == 2 and {n.op_type for n in readers} == {"Sigmoid", "Mul"}:
+            sigmoid, mul = sorted(readers, key=lambda n: n.op_type == "Mul")
+            if sorted(mul.input) != sorted([cur, sigmoid.output[0]]):
+                raise bad(f"tensor {cur!r} is read by two branches")
+            cur, code, visited = mul.output[0], code + "a", visited + 2
+            continue
+        if len(readers) != 1 or list(readers[0].input).count(cur) != 1:
+            raise bad(f"tensor {cur!r} is read {len(readers)} times")
+        node = readers[0]
+        code += "" if node.op_type in _ONNX_NOOP else _ONNX_CHAIN_CODE[node.op_type]
+        cur, visited = node.output[0], visited + 1
+    if any(cur in n.input for n in nodes) or visited != len(nodes):
+        raise bad("some nodes are not on the path from the observation to the action")
+    if not _ONNX_CHAIN.fullmatch(code) or n_hidden_acts != n_layers - 1:
+        raise ValueError(
+            "ONNX graph has an unsupported layer order: expected optional obs normalization, "
+            "then layers with one activation between each pair, then an optional squash. "
+            "Import via the params: path with hand-extracted weights, or preprocess the graph."
+        )
+
+
 def from_onnx(
     path,
     *,
@@ -181,8 +286,8 @@ def from_onnx(
     Reads (does NOT execute) the graph: initializers give the weights/biases, and the node
     order gives the layer order. ``Gemm`` carries its weight orientation in ``transB`` (torch
     exports ``nn.Linear`` as ``Gemm(transB=1)`` with a ``(out, in)`` weight), normalized to
-    canonical ``(in, out)`` here. Recognized hidden activations (``Relu``/``Tanh``/``Elu``)
-    between layers set the network activation.
+    canonical ``(in, out)`` here. Recognized hidden activations (``Relu``/``Tanh``/``Elu``, and
+    SiLU/swish written as ``Sigmoid`` + ``Mul``) between layers set the network activation.
 
     FAIL-LOUD contract (a silently-dropped node = a wrong policy from information present in
     the graph, so this never guesses):
@@ -194,7 +299,12 @@ def from_onnx(
       to pass ``--squash``.
     * Leading ``Sub``/``Div`` (baked-in obs normalization) is CAPTURED into
       ``obs_spec.mean``/``std`` when unambiguous (``(x - mean) / std``); anything else raises
-      telling you to pass ``--obs-norm``.
+      telling you to pass ``--obs-norm``. ``Sub`` then ``Mul`` by a constant is the same thing
+      with ``std = 1 / constant``.
+    * ``Split`` into two halves then ``Tanh`` on the first is a tanh-Gaussian head: the mean
+      half is kept (``OutputTransform.mean_dim``). Any other ``Split`` raises.
+    * A graph using SiLU, the ``Mul`` normalization or ``Split`` must also be one unbranched
+      chain with an activation between every pair of layers (``_check_onnx_chain``).
 
     An explicit ``activation`` argument overrides detection. ``onnx`` is imported lazily;
     without it this raises a clear ``ImportError`` while the rest of the package imports.
@@ -220,6 +330,11 @@ def from_onnx(
     detected_mean = None
     detected_std = None
     trailing_squash = None  # "tanh" | "sigmoid"
+    mean_dim = None  # width of the mean half of a Split [mean, log_std] head
+    obs_rank = next((len(v.type.tensor_type.shape.dim) for v in graph.input
+                     if v.name not in inits), 0)
+    sub_output = None
+    check_chain = False
     seen_layer = False
 
     for i, node in enumerate(nodes):
@@ -281,10 +396,20 @@ def from_onnx(
                         f"model your policy's output post-processing, or preprocess the graph."
                     )
                 consumed[i] = True
+            elif op == "Sigmoid" and (j := _silu_mul(nodes, node, output_names)) is not None:
+                if nodes[j].output[0] in output_names:
+                    raise ValueError(
+                        "ONNX trailing activation SiLU (Sigmoid + Mul) feeds the graph output "
+                        "but is not a recognized squash (Tanh/Sigmoid); preprocess the graph."
+                    )
+                hidden_acts.append("silu")
+                consumed[i] = consumed[j] = True
+                check_chain = True
             else:
                 if op not in _ONNX_HIDDEN_ACT:
                     raise ValueError(
-                        f"unknown hidden activation {op!r}; supported: Relu, Tanh, Elu. "
+                        f"unknown hidden activation {op!r}; supported: Relu, Tanh, Elu, and "
+                        f"SiLU as Sigmoid + Mul of the same input. "
                         f"Import via the params: path with hand-extracted weights, or "
                         f"preprocess the graph."
                     )
@@ -308,6 +433,7 @@ def from_onnx(
                         "pass --obs-norm."
                     )
                 detected_mean = val
+                sub_output = node.output[0]
             else:  # Div
                 if detected_std is not None:
                     raise ValueError(
@@ -316,6 +442,35 @@ def from_onnx(
                     )
                 detected_std = val
             consumed[i] = True
+        elif op == "Mul" and not seen_layer:
+            # (x - mean) * (1 / std): exporters fold the division into a constant.
+            const = [x for x in node.input if x in inits]
+            if len(const) != 1 or sub_output is None or sub_output not in node.input:
+                raise ValueError(
+                    f"leading Mul node {node.name or i!r} is not an unambiguous "
+                    f"(x - mean) * (1 / std) normalization (it must scale the output of a "
+                    f"leading Sub by a constant); pass --obs-norm with the mean/std instead."
+                )
+            if detected_std is not None:
+                raise ValueError(
+                    "multiple leading Mul/Div nodes; ambiguous obs normalization -- "
+                    "pass --obs-norm."
+                )
+            recip = np.asarray(inits[const[0]]).reshape(-1).astype(float)
+            if not np.all(np.isfinite(recip) & (recip > 0)):
+                raise ValueError(
+                    f"leading Mul node {node.name or i!r} scales by values that are not all "
+                    f"finite and positive, so they are not 1 / std; pass --obs-norm."
+                )
+            detected_std = 1.0 / recip
+            consumed[i] = True
+            check_chain = True
+        elif op == "Split":
+            mean_dim = _gaussian_mean_dim(
+                node, layers[-1][0].shape[1] if layers else None, nodes, inits, obs_rank,
+                output_names)
+            consumed[i] = True
+            check_chain = True
 
     # FAIL LOUD on anything we did not explicitly account for -- a dropped node is a wrong
     # policy built from information that was right there in the graph.
@@ -348,6 +503,9 @@ def from_onnx(
         # No activation nodes at all -> the graph is a linear stack (correct, not a guess).
         act = "identity"
 
+    if check_chain:
+        _check_onnx_chain(graph, nodes, inits, len(layers), len(hidden_acts))
+
     # Merge captured obs normalization into obs_spec (conflict if the caller also passed it).
     if detected_mean is not None or detected_std is not None:
         caller_norm = obs_spec is not None and (
@@ -355,7 +513,7 @@ def from_onnx(
         )
         if caller_norm:
             raise ValueError(
-                "ONNX graph has baked-in obs normalization (leading Sub/Div) AND obs "
+                "ONNX graph has baked-in obs normalization (leading Sub/Div/Mul) AND obs "
                 "normalization was passed explicitly (--obs-norm); provide only one."
             )
         base = obs_spec if obs_spec is not None else ObsSpec()
@@ -372,6 +530,16 @@ def from_onnx(
             )
         else:
             out_transform = dataclasses.replace(out_transform, squash=trailing_squash)
+
+    # Keep the mean half of a Split head (_gaussian_mean_dim made sure a Tanh follows it, so
+    # out_transform is set by now).
+    if mean_dim is not None:
+        if out_transform.mean_dim not in (None, mean_dim):
+            raise ValueError(
+                f"ONNX graph splits off a mean of width {mean_dim} but mean_dim="
+                f"{out_transform.mean_dim} was passed (--mean-dim); drop it."
+            )
+        out_transform = dataclasses.replace(out_transform, mean_dim=mean_dim)
 
     return from_params(
         layers,
